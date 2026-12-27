@@ -26,7 +26,7 @@ and talk to Muta, a voice mascot that moves the app for you.
 ![ElevenLabs](https://img.shields.io/badge/ElevenLabs-voice%20agent-111111?style=flat-square)
 ![React + Vite](https://img.shields.io/badge/React%2018-Vite%206-61dafb?style=flat-square)
 ![Node + Hono](https://img.shields.io/badge/Node%2022-Hono-e36002?style=flat-square)
-![SQLite](https://img.shields.io/badge/SQLite-better--sqlite3-003b57?style=flat-square)
+![Turso](https://img.shields.io/badge/Turso-libSQL-003b57?style=flat-square)
 ![PWA](https://img.shields.io/badge/PWA-installable-5a0fc8?style=flat-square)
 
 <br>
@@ -49,7 +49,7 @@ and talk to Muta, a voice mascot that moves the app for you.
 </div>
 
 > [!NOTE]
-> **All merchants, rewards, users and clubs are demo data.** Commutr has no real sponsor, partner or government affiliation.
+> **All merchants, rewards and clubs are demo data**, and so is everything in the guest demo. Commutr has no real sponsor, partner or government affiliation.
 
 ## What it is
 
@@ -90,6 +90,7 @@ Gemini powers trip planning, text chat and route safety ratings. ElevenLabs powe
 
 ## Features
 
+- **Sign in or try the demo:** sign in with Google for your own account, or tap **Try the demo** for a private guest demo with no account.
 - **Map and trips:** search KW places, compare walk, bike and transit with minutes, km and estimated points, then start, record and finish a trip. GPS records while the app is open in the foreground.
 - **Live GRT transit:** real Grand River Transit bus and ION positions and next arrivals (details below).
 - **Shop:** demo rewards gated by eco score as well as points, with a redemption code on redeem.
@@ -97,7 +98,8 @@ Gemini powers trip planning, text chat and route safety ratings. ElevenLabs powe
 - **Community:** clubs with a shared weekly step goal, and a help chat.
 - **Muta:** type ("Let's type") or talk ("Let's talk"), as described above.
 - **Route safety:** ask Muta about one of the 4 rated demo routes and the rating card shows on the map.
-- **Photo trip (no GPS):** a browser-only rehearsal mode. The photo isn't uploaded, and its points stay in that browser: they don't change server balances or what you can redeem.
+- **Simulate walk (guests only):** plays a made-up GPS track through the real scoring.
+- **Photo trip (guests only, no GPS):** a browser-only rehearsal mode. The photo isn't uploaded, and its points stay in that browser: they don't change server balances or what you can redeem.
 - **Installable PWA**, mobile first.
 
 ## 🤝 Why it works for everyone
@@ -158,8 +160,10 @@ flowchart LR
   phone["📱 Phone<br/>PWA · React"]
   subgraph backend["Hono backend (Render)"]
     api["/api/* JSON"]
-    db[("SQLite<br/>users · trips · rewards · clubs")]
+    guests[("In-memory SQLite<br/>one private demo per guest")]
   end
+  google["Google sign-in"]
+  turso[("Turso (hosted SQLite)<br/>accounts · sessions · trips · rewards · clubs")]
   grt["GRT GTFS +<br/>GTFS-realtime"]
   osm["Nominatim<br/>place search"]
   gemini["Gemini<br/>planner · chat · Muta text"]
@@ -168,7 +172,10 @@ flowchart LR
   agent["ElevenLabs agent<br/>Muta"]
 
   phone -- "/api/* (via Vercel)" --> api
-  api --> db
+  phone -- "ID token" --> google
+  api -- "checks the token with Google's public keys" --> google
+  api --> turso
+  api --> guests
   api --> grt
   api --> osm
   api --> gemini
@@ -180,7 +187,15 @@ flowchart LR
 
 The browser never holds a provider key. The ElevenLabs agent is private: the backend hands the browser a short-lived signed link.
 
-**Stack:** Node 22+, TypeScript, Hono, SQLite (better-sqlite3), `@google/genai`, `gtfs-realtime-bindings` · React 18, Vite 6, vite-plugin-pwa, Leaflet with OpenStreetMap tiles, walk and bike route lines from Valhalla, `@elevenlabs/client`.
+### Accounts and data
+
+- **Google sign-in:** the backend checks Google's ID token, then sets an HttpOnly session cookie that lasts 30 days. People are matched by Google's account id, never by email.
+- **Accounts database:** [Turso](https://turso.tech) (hosted SQLite, through `libsql`) when `TURSO_DATABASE_URL` is set, otherwise the local file `backend/data/commutr.db`. In production Google sign-in stays off without Turso, because the host's disk is wiped on every restart.
+- **Guests:** each gets a private in-memory copy of the demo data. It ends after 24 idle hours or when the server restarts.
+- **If Turso can't be reached,** signed-in requests get a 503 and the guest demo keeps working.
+- **Privacy:** the app's `/privacy` page ([`frontend/src/Privacy.jsx`](frontend/src/Privacy.jsx)) lists what is collected, who receives it and how to have it deleted. Update it when that changes.
+
+**Stack:** Node 22+, TypeScript, Hono, Turso / SQLite (`libsql`), Google sign-in (`jose`), `@google/genai`, `gtfs-realtime-bindings` · React 18, Vite 6, vite-plugin-pwa, Leaflet with OpenStreetMap tiles, walk and bike route lines from Valhalla, `@elevenlabs/client`.
 
 ## Run it locally
 
@@ -189,6 +204,8 @@ npm run setup                          # installs backend and frontend packages
 cp backend/.env.example backend/.env   # then fill in GEMINI_API_KEY and ELEVENLABS_API_KEY
 ```
 
+No Google or Turso setup is needed locally: the guest demo works as is, and accounts use a local file. To test sign-in without Google, set `AUTH_FAKE_GOOGLE=1` in `backend/.env`. For the real Google button, set `GOOGLE_CLIENT_ID`.
+
 Then follow [`docs/local-phone-run.md`](docs/local-phone-run.md): start the backend and frontend, check them, and open the app on a phone through an HTTPS tunnel (phones need HTTPS for GPS and the microphone).
 
 `npm test` runs the mocked test suites, with no real provider calls.
@@ -196,7 +213,7 @@ Then follow [`docs/local-phone-run.md`](docs/local-phone-run.md): start the back
 ## Deployment
 
 - **Frontend:** Vercel, https://commutr-psi.vercel.app. [`frontend/vercel.json`](frontend/vercel.json) forwards `/api` to the backend; see [`frontend/DEPLOYMENT.md`](frontend/DEPLOYMENT.md).
-- **Backend:** Render, https://commutr-backend.onrender.com (free tier: the first request after idle can be slow).
+- **Backend:** Render, https://commutr-backend.onrender.com (free tier: the first request after idle can be slow). Google sign-in needs `GOOGLE_CLIENT_ID`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` set there, and the site's address in the Google client's Authorized JavaScript origins. Without them only the guest demo works. Run one instance only.
 
 ## Docs
 
@@ -218,4 +235,4 @@ Then follow [`docs/local-phone-run.md`](docs/local-phone-run.md): start the back
 - Route lines: Valhalla (public server at valhalla1.openstreetmap.de)
 - Street imagery for route safety: Mapillary contributors, CC BY-SA 4.0 (photo creators are listed with each rating)
 - Voice: ElevenLabs. AI: Google Gemini
-- Merchants, rewards, users and clubs are demo data
+- Merchants, rewards, clubs and the guest demo are demo data

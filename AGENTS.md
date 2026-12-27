@@ -1,7 +1,7 @@
 # Commutr: project context for AI agents
 
 ## What this is
-Hackathon web app (Kitchener-Waterloo region). Rewards people for replacing car trips with walking, cycling, or transit. Users earn points and exchange them for discounts and meals at local businesses and gift cards. Gamified (streaks, clubs). All merchants and sponsors are DEMO data. Do not claim any real government affiliation or real sponsor partnership in the code or UI copy.
+Hackathon web app (Kitchener-Waterloo region). Rewards people for replacing car trips with walking, cycling, or transit. Users earn points and exchange them for discounts and meals at local businesses and gift cards. Gamified (streaks, clubs). People sign in with Google or try a private guest demo. All merchants and sponsors are DEMO data. Do not claim any real government affiliation or real sponsor partnership in the code or UI copy.
 
 ## Team split (read this first)
 Two humans, two AI agents. Each agent works only in its own human's folders.
@@ -15,7 +15,7 @@ Two humans, two AI agents. Each agent works only in its own human's folders.
 - Tooling: npm, Node 22+.
 
 ## Stack
-- Backend: Node + TypeScript + Hono, SQLite (better-sqlite3), JSON REST
+- Backend: Node + TypeScript + Hono, Turso (hosted SQLite) through `libsql`, JSON REST. `better-sqlite3` is only a dev dependency.
 - Frontend: React 18 + Vite 6, installable PWA via vite-plugin-pwa, Leaflet map, `@elevenlabs/client` for voice
 - Map: Leaflet with OpenStreetMap tiles (tile.openstreetmap.org). Walk and bike route lines come from the public Valhalla server through the Vite dev proxy `/routing`, which only exists in dev.
 - Place search: Nominatim (OSM), at most 1 request per second. The backend sets a User-Agent. The frontend map search calls Nominatim directly from the browser (which can't set a User-Agent).
@@ -27,9 +27,22 @@ Two humans, two AI agents. Each agent works only in its own human's folders.
 - Route safety: Gemini rating routes from Mapillary photos. Not built yet; Muta answers that it isn't available, and the legacy `/api/agent/route-safety` is a stub.
 - Everything must be free or open source.
 
+## Accounts and database
+- Contract: docs/api.md, "Sign-in and sessions". Code: backend/src/auth/, backend/src/routes/auth.ts, backend/src/api.ts, backend/src/db.ts, backend/src/hostedDb.ts.
+- Two kinds of account: `user` (Google) and `guest` (Try the demo). The session is the HttpOnly cookie `commutr_session`: 30 days for users, 24 hours for guests. The user always comes from the session, never from the request.
+- Google: the browser gets an ID token, and the backend checks it against Google's public keys and a nonce. Users are matched by `google_sub`, never by email. Only name, verified email and that id are stored.
+- Users live in the accounts database: Turso when `TURSO_DATABASE_URL` is set, else the local file backend/data/commutr.db. In production without Turso, Google sign-in stays off because the disk is wiped on restart.
+- Turso runs in a worker thread with time limits. When it can't be reached, account requests return 503 `accounts_unavailable`; never fall back to an empty database.
+- Each guest gets a private in-memory database with the demo data, gone after 24 idle hours or a restart. Simulated walks, photo trips and `POST /api/me/reset` are for guests only.
+- Every write needs the header `X-Commutr: 1`, except the legacy `/api/agent/*`.
+- Run one backend instance only: guests, rate limits and the synced copy of Turso belong to one server.
+- Adding a column: list it in `ADDED_COLUMNS` in db.ts. Never wipe the accounts database.
+- Local sign-in without Google: `AUTH_FAKE_GOOGLE=1`. The server refuses to start with it in production.
+- The `/privacy` page (frontend/src/Privacy.jsx) says what is stored, who receives it and for how long. Any change to that must update the page too.
+
 ## How the frontend reaches the backend
 - Dev: the frontend calls `/api` on its own origin and the Vite dev server forwards it to the backend on port 8787. The backend allows any origin when NODE_ENV isn't production. Running both and opening the app on a phone: docs/local-phone-run.md.
-- Production: the frontend needs VITE_API_URL set to the backend URL, and the backend needs the frontend's exact origin in FRONTEND_ORIGINS.
+- Production: Vercel forwards `/api` to the backend (frontend/vercel.json), so the app and the API share one origin, which the session cookie needs. Leave VITE_API_URL unset.
 
 ## Live transit (real data, GRT)
 - Base: https://webapps.regionofwaterloo.ca/api/grt-routes/api/ (HTTPS only). Feed 1 = buses, feed 2 = ION light rail.
@@ -73,12 +86,12 @@ points = verified_km x mode_rate x confidence x trust_multiplier, rounded, cappe
 - Live bus locations on the map
 
 ## Deployment
-- Backend: Render, https://commutr-backend.onrender.com
-- Frontend: not deployed yet; the frontend owner decides (Vercel in progress).
+- Backend: Render, https://commutr-backend.onrender.com. Accounts need GOOGLE_CLIENT_ID, TURSO_DATABASE_URL and TURSO_AUTH_TOKEN there.
+- Frontend: Vercel, https://commutr-psi.vercel.app. Pushes to `main` deploy it (frontend/DEPLOYMENT.md).
 - Local: docs/local-phone-run.md
 
 ## Demo data
-Seed fake users, trips, merchants and clubs. Keep seed data in one file (backend/src/seed.ts) so it is easy to reset.
+All seed data is in backend/src/seed.ts. Merchants, rewards and clubs go into the accounts database (`npm run seed`, and on startup) without touching people or trips. The fake people and trips exist only inside each guest's private demo.
 
 ## Delivery
 - Installable PWA (web app manifest + service worker), mobile first. Must be served over HTTPS (needed for install and geolocation).
