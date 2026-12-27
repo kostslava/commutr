@@ -64,13 +64,13 @@ Gemini powers trip planning, text chat and route safety ratings. ElevenLabs powe
 <table>
   <tr>
     <td align="center" width="25%"><img src="docs/screenshots/community.jpg" alt="Community tab with a club's weekly step goal" width="170"></td>
-    <td align="center" width="25%"><img src="docs/screenshots/map-transit.jpg" alt="Map with a transit option marked as illustrative demo timing" width="170"></td>
+    <td align="center" width="25%"><img src="docs/screenshots/map-transit.jpg" alt="Map with a transit option, from the hackathon version with demo timing" width="170"></td>
     <td align="center" width="25%"><img src="docs/screenshots/redeem.jpg" alt="Redemption dialog with a demo code" width="170"></td>
     <td align="center" width="25%"><img src="docs/screenshots/walk-result.png" alt="Trip finished card showing +6 points for 0.55 km, from a demo walk with a simulated GPS track" width="170"></td>
   </tr>
   <tr>
     <td align="center"><sub><b>Community</b><br>A club's shared weekly step goal</sub></td>
-    <td align="center"><sub><b>Transit option</b><br>Suggested destination, illustrative demo timing</sub></td>
+    <td align="center"><sub><b>Transit option</b><br>Hackathon version, with demo timing. The app now uses the planner's times.</sub></td>
     <td align="center"><sub><b>Redeem</b><br>A demo reward and its code</sub></td>
     <td align="center"><sub><b>Demo walk</b><br>The GPS track was simulated to show the real scoring result. Not a real outdoor walk.</sub></td>
   </tr>
@@ -91,7 +91,7 @@ Gemini powers trip planning, text chat and route safety ratings. ElevenLabs powe
 ## Features
 
 - **Sign in or try the demo:** sign in with Google for your own account, or tap **Try the demo** for a private guest demo with no account.
-- **Map and trips:** search KW places, compare walk, bike and transit with minutes, km and estimated points, then start, record and finish a trip. GPS records while the app is open in the foreground.
+- **Map and trips:** search KW places, compare walk, bike and transit with minutes, km and estimated points, then start a trip. The route shortens as you move and reroutes if you leave it, and the trip finishes by itself when the server sees you arrive. GPS records while the app is open in the foreground, and a trip survives a reload or a lost connection.
 - **Live GRT transit:** real Grand River Transit bus and ION positions and next arrivals (details below).
 - **Shop:** demo rewards gated by eco score as well as points, with a redemption code on redeem.
 - **Wallet:** eco score, points, redeemed codes and recent trips.
@@ -126,8 +126,9 @@ points = verified_km × mode_rate × confidence × trust_multiplier   (rounded, 
 
 You pick the mode before the trip. While the app is open it uploads GPS points, and the backend scores the trip when you finish. All values are in [`backend/src/scoring/config.ts`](backend/src/scoring/config.ts).
 
-- **Verified km:** points with accuracy worse than 50 m are dropped, movements under 10 m count as GPS jitter, and impossible jumps or stretches faster than the mode allows don't count.
-- **Sparse GPS is fine.** Browsers pause GPS in the background, so a gap alone never lowers confidence.
+- **Verified km:** points with accuracy worse than 50 m are dropped, movements under 10 m (more when accuracy is poor) count as GPS jitter, and impossible jumps or stretches faster than the mode allows don't count. If you forget to finish a walk before boarding a bus, the ride earns nothing but the walk still counts.
+- **Sparse GPS is fine.** Browsers pause GPS in the background, so a gap alone never lowers confidence. The distance across a gap counts only if its average speed is believable for the mode.
+- **Transit:** walking to and from the stop is paid at the walking rate.
 
 ### Anti-cheat: confidence checks
 
@@ -135,14 +136,14 @@ Confidence starts at 1.0 and each failed check subtracts from it (floor 0):
 
 | Check | Rule | Penalty |
 |---|---|---|
-| Speed too high | Average moving speed above the mode's limit (walk 12, bike 30, scooter 28, transit 70 km/h) | −0.5 |
+| Speed too high | After vehicle stretches are removed, average moving speed above the mode's limit (walk 12, bike 30, scooter 28, transit 70 km/h) | −0.5 |
 | Car-like burst | Any 60 s window above 20 / 45 / 40 km/h on a walk / bike / scooter trip | −0.6 |
 | Impossible jump | A jump of at least 500 m faster than 25 / 70 / 60 / 130 km/h (walk / bike / scooter / transit) | −0.5 |
 | Too few points | Fewer than 5 usable points | −0.5 |
 | Poor accuracy | Over half the points dropped, or median accuracy worse than 30 m | −0.2 |
 | Constant speed | Speed varies less than 5% over 10 or more segments (looks simulated) | −0.5 |
 | Far from last trip | Starts over 2 km from where the previous trip ended less than 60 min ago | −0.2 |
-| Transit start / end | A transit trip starting or ending more than 200 m from a GRT stop | −0.4 each |
+| Transit start / end | The ride starts or ends more than 200 m from a GRT stop (800 m if that end fell in a GPS gap) | −0.4 each |
 
 - **Trust multiplier** (per user, 0.4 to 1.0): a trip with confidence below **0.3** earns 0 points and lowers trust by 0.15. Each clean trip (confidence ≥ 0.8, ≥ 0.5 km) adds 0.02 back.
 - **Eco score** (0 to 100): car trips cost 0.5 per km (min 1, max 10 per trip). Green trips of at least 1 km add 1, up to 3 a day. A low-confidence trip doesn't count as a car trip.
@@ -151,7 +152,7 @@ Confidence starts at 1.0 and each failed check subtracts from it (floor 0):
 
 ## Live GRT transit data
 
-The backend reads the real Grand River Transit feeds from the Region of Waterloo open data API: GTFS-realtime vehicle positions and trip updates for buses (feed 1) and ION light rail (feed 2), plus the static GTFS schedule and stops. It parses the protobuf and serves plain JSON. Live buses show on the map, the trip planner uses the next live departure, and transit trips are checked against real stop locations. If a feed fails, it falls back to clearly marked fake bus data. On the Map screen, the transit option for the 6 suggested destinations is labelled demo data ("Demo transit · illustrative timing"), not a live timetable.
+The backend reads the real Grand River Transit feeds from the Region of Waterloo open data API: GTFS-realtime vehicle positions and trip updates for buses (feed 1) and ION light rail (feed 2), plus the static GTFS schedule and stops. It parses the protobuf and serves plain JSON. Live buses show on the map, the trip planner uses the next live departure, and transit trips are checked against real stop locations. If a feed fails, it falls back to clearly marked fake bus data.
 
 ## Architecture
 
@@ -166,6 +167,7 @@ flowchart LR
   turso[("Turso (hosted SQLite)<br/>accounts · sessions · trips · rewards · clubs")]
   grt["GRT GTFS +<br/>GTFS-realtime"]
   osm["Nominatim<br/>place search"]
+  valhalla["Valhalla<br/>walk and bike routes"]
   gemini["Gemini<br/>planner · chat · Muta text"]
   safety["Route safety ratings file<br/>(made once by Gemini vision<br/>over Mapillary photos)"]
   el["ElevenLabs<br/>signed session links · speech"]
@@ -177,7 +179,9 @@ flowchart LR
   api --> turso
   api --> guests
   api --> grt
+  phone -- "map search" --> osm
   api --> osm
+  api --> valhalla
   api --> gemini
   api --> safety
   api --> el
@@ -217,6 +221,7 @@ Then follow [`docs/local-phone-run.md`](docs/local-phone-run.md): start the back
 
 ## Docs
 
+- [`landing/README.md`](landing/README.md): the separate landing page
 - [`docs/api.md`](docs/api.md): the API contract between frontend and backend
 - [`docs/local-phone-run.md`](docs/local-phone-run.md): run locally and open on a phone
 - [`docs/agent-tools.md`](docs/agent-tools.md): Muta's browser tools
