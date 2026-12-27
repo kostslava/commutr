@@ -1,0 +1,3 @@
+{
+  "rewrites": [{ "source": "/live-buses", "destination": "https://commutr-psi.vercel.app/api/buses/live" }]
+}
