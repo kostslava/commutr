@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { FAQ_ANSWER_MAX_CHARS, GEMINI_TTS_ENABLED } from '../src/chat/config.js';
 import { FAQ } from '../src/chat/faq.js';
 import { matchFaq } from '../src/chat/match.js';
-import { addUser, BACKEND, startHarness, table, type Harness } from './lib/harness.js';
+import { addUser, BACKEND, startHarness, table, type Harness, testPort } from './lib/harness.js';
 import { startMockProviders } from './lib/mock-providers.js';
 
 // ---------------------------------------------------------------------------
@@ -125,7 +125,7 @@ async function mocked() {
 
   const mock = await startMockProviders(8788);
   // Isolate quota accounting from delayed audio requests in earlier scenarios.
-  const warmMock = await startMockProviders(8789);
+  const warmMock = await startMockProviders(testPort(8789));
   const main = await startHarness({ dbName: 'test-chat.db', port: 8796, env: chatEnv('main', {}, mock.url) });
   const servers: Harness[] = [main];
   try {

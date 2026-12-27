@@ -21,10 +21,16 @@ export type Harness = {
   stop: () => Promise<void>;
 };
 
+/** TEST_PORT_OFFSET=100 shifts every test port and database name, so suites can run side by side. */
+const PORT_OFFSET = Number(process.env.TEST_PORT_OFFSET ?? 0) || 0;
+export const testPort = (port: number) => port + PORT_OFFSET;
+
 /** Fresh DB `backend/data/<dbName>`, seeded, and a server on `port`. */
 export async function startHarness(opts: { dbName: string; port: number; env?: Record<string, string> }): Promise<Harness> {
-  const dbPath = fileURLToPath(new URL(`../../data/${opts.dbName}`, import.meta.url));
-  const base = `http://localhost:${opts.port}`;
+  const port = testPort(opts.port);
+  const dbName = PORT_OFFSET ? opts.dbName.replace(/\.db$/, `-${PORT_OFFSET}.db`) : opts.dbName;
+  const dbPath = fileURLToPath(new URL(`../../data/${dbName}`, import.meta.url));
+  const base = `http://localhost:${port}`;
 
   mkdirSync(fileURLToPath(new URL('../../data/', import.meta.url)), { recursive: true });
   for (const f of [dbPath, dbPath + '-journal']) if (existsSync(f)) rmSync(f);
@@ -34,7 +40,7 @@ export async function startHarness(opts: { dbName: string; port: number; env?: R
   const server = spawn('npx', ['tsx', 'src/index.ts'], {
     cwd: BACKEND,
     // COMMUTR_ENV_FILE=none: test servers never load the real backend/.env unless a test asks for it.
-    env: { ...process.env, COMMUTR_ENV_FILE: 'none', DB_PATH: dbPath, PORT: String(opts.port), SCORING_ALLOW_BACKDATED: '1', ...opts.env },
+    env: { ...process.env, COMMUTR_ENV_FILE: 'none', DB_PATH: dbPath, PORT: String(port), SCORING_ALLOW_BACKDATED: '1', ...opts.env },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // own process group, so npx -> tsx -> node can all be stopped together
   });

@@ -3,7 +3,7 @@ import type { DB } from './db.js';
 
 // Fake auth for the hackathon: user 1 by default, switchable per request with
 // the header `X-Demo-User: <id>`. Replace with real auth later.
-export type CurrentUserEnv = { Variables: { userId: number } };
+export type CurrentUserEnv = { Variables: { userId: number; isGuest: boolean } };
 
 const DEFAULT_USER_ID = 1;
 
@@ -28,6 +28,7 @@ export function currentUser(db: DB): MiddlewareHandler<CurrentUserEnv> {
     }
 
     c.set('userId', userId);
+    c.set('isGuest', false);
     await next();
   };
 }

@@ -16,7 +16,7 @@ import { BUILDERS_CLUB } from '../src/demoPlaces.js';
 import { COMPANION_PLAN_BUDGET_MS, DEFAULT_WAIT_MIN, NOMINATIM_MIN_INTERVAL_MS, PLAN_BUDGET_MS } from '../src/planner/config.js';
 import { DAILY_POINTS_CAP, MODE_RATES } from '../src/scoring/config.js';
 import { cycling, phone, track } from './lib/gps.js';
-import { addUser, BACKEND, startHarness, table, type Harness } from './lib/harness.js';
+import { addUser, BACKEND, startHarness, table, type Harness, testPort } from './lib/harness.js';
 import { startMockProviders, TEST_GRT, type Mock } from './lib/mock-providers.js';
 
 // ---------------------------------------------------------------------------
@@ -113,7 +113,7 @@ const planRequests = (mock: Mock) => mock.gemini.filter((g) => g.kind === 'plan'
 // ---------------------------------------------------------------------------
 
 async function mocked() {
-  const mock = await startMockProviders(8789);
+  const mock = await startMockProviders(testPort(8789));
   // The plan cache is off on main and second (tests repeat destinations); it's tested on its own server.
   const mainEnv = plannerEnv('main', mock.url, { PLAN_CACHE_OFF: '1' });
   // Geocode cache as npm run geocode:warm leaves it: a warmed place (30-day expiry, written

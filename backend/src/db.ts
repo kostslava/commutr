@@ -1,10 +1,13 @@
-import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import Libsql from 'libsql';
+import { mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // backend/data/commutr.db, resolved the same way from src/ (tsx) and dist/ (node).
 const DEFAULT_DB_PATH = fileURLToPath(new URL('../data/commutr.db', import.meta.url));
+
+// Local copy of the hosted Turso database (disposable).
+const DEFAULT_REPLICA_PATH = fileURLToPath(new URL('../data/turso-replica.db', import.meta.url));
 
 // Conventions: integer IDs, times as ISO 8601 UTC text (e.g. 2026-11-07T14:05:00.000Z).
 // Tables are created only if missing. Changing a table here does NOT update an
@@ -120,19 +123,103 @@ CREATE TABLE IF NOT EXISTS saved_locations (
   lng     REAL    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_saved_locations_user ON saved_locations(user_id);
+
+-- Signed-in (Google) sessions. Only the SHA-256 of the cookie token is stored.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT    NOT NULL DEFAULT ${NOW},
+  expires_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 `;
 
-export type DB = Database.Database;
+// One small interface over the `libsql` package (the synchronous, better-sqlite3 style
+// driver for Turso), so local files, in-memory guest databases and the hosted Turso
+// database all run on the same engine. The wrapper hides three libsql quirks: rows from
+// get() carry a `_metadata` field, a lone null parameter is rejected, and nested
+// transactions throw.
+export type RunResult = { changes: number; lastInsertRowid: number | bigint };
+export type Statement = {
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): RunResult;
+};
+export type DB = {
+  prepare(sql: string): Statement;
+  exec(sql: string): void;
+  /** Runs fn in one transaction and rolls back if it throws. Nested calls join the outer one. */
+  transaction<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  close(): void;
+};
 
-export function openDb(path = process.env.DB_PATH ?? DEFAULT_DB_PATH): DB {
-  mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
-  // Default rollback journal (not WAL): the repo may sit on NTFS/FUSE, where WAL's shared memory is unreliable.
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-  db.exec(SCHEMA);
+const isParamsObject = (v: unknown) => typeof v === 'object' && v !== null && !Buffer.isBuffer(v) && !(v instanceof Uint8Array);
+/** Positional parameters always travel as one array; a single array or named-parameter object is passed as is. */
+const bind = (params: unknown[]): unknown[] => (params.length === 0 || (params.length === 1 && isParamsObject(params[0])) ? params : [params]);
+
+function wrap(raw: Libsql.Database): DB {
+  let depth = 0;
+  return {
+    prepare(sql) {
+      const st = raw.prepare(sql);
+      return {
+        get(...params) {
+          const row = st.get(...bind(params)) as Record<string, unknown> | undefined;
+          if (row && typeof row === 'object') delete row._metadata;
+          return row;
+        },
+        all: (...params) => st.all(...bind(params)) as unknown[],
+        run: (...params) => st.run(...bind(params)) as RunResult,
+      };
+    },
+    exec: (sql) => void raw.exec(sql),
+    transaction: (fn) => (...args) => {
+      if (depth > 0) return fn(...args);
+      depth++;
+      try {
+        return raw.transaction(() => fn(...args)).immediate() as ReturnType<typeof fn>;
+      } finally {
+        depth--;
+      }
+    },
+    close: () => void raw.close(),
+  };
+}
+
+function prepareSchema(raw: Libsql.Database, hosted = false): DB {
+  // Default rollback journal (not WAL) for local files: the repo may sit on NTFS/FUSE, where WAL's shared memory is unreliable.
+  raw.exec('PRAGMA foreign_keys = ON');
+  if (!hosted) raw.exec('PRAGMA busy_timeout = 5000'); // Turso rejects this one
+  raw.exec(SCHEMA);
+  const db = wrap(raw);
   addMissingColumns(db);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)');
   return db;
+}
+
+/** A local database file, or ':memory:' for a private throwaway one. */
+export function openDb(path = process.env.DB_PATH ?? DEFAULT_DB_PATH): DB {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  return prepareSchema(new Libsql(path));
+}
+
+export const tursoConfigured = () => Boolean(process.env.TURSO_DATABASE_URL?.trim());
+
+/**
+ * The database for real accounts. With TURSO_DATABASE_URL set, the hosted Turso database is
+ * the truth: reads come from a local replica file that is rebuilt on every boot, writes go to
+ * Turso before they return. Otherwise a local file. Throws if Turso can't be reached: starting
+ * on an empty replica would look like every account had vanished.
+ */
+export function openAccountsDb(): DB {
+  const syncUrl = process.env.TURSO_DATABASE_URL?.trim();
+  if (!syncUrl) return openDb();
+  const path = process.env.TURSO_REPLICA_PATH ?? DEFAULT_REPLICA_PATH;
+  mkdirSync(dirname(path), { recursive: true });
+  for (const suffix of ['', '-wal', '-shm', '-info', '-client_wal_index']) rmSync(path + suffix, { force: true });
+  const raw = new Libsql(path, { syncUrl, authToken: process.env.TURSO_AUTH_TOKEN ?? '' } as Libsql.Options);
+  (raw as unknown as { sync(): unknown }).sync();
+  return prepareSchema(raw, true);
 }
 
 // CREATE TABLE IF NOT EXISTS doesn't add columns to tables that already exist.
@@ -141,7 +228,16 @@ export function openDb(path = process.env.DB_PATH ?? DEFAULT_DB_PATH): DB {
 // `after` runs once, right after the column is added (e.g. to backfill values).
 type AddedColumn = string | { ddl: string; after: string };
 const ADDED_COLUMNS: Record<string, Record<string, AddedColumn>> = {
+  users: {
+    google_sub: 'TEXT', // Google's stable account id; null for demo people. Unique index above.
+  },
   trips: {
+    dest_name: 'TEXT',
+    dest_lat: 'REAL',
+    dest_lng: 'REAL',
+    arrived_at: 'TEXT', // set by the server when a recorded point reaches the destination
+    simulated: 'INTEGER NOT NULL DEFAULT 0', // guest-only simulated walk
+    result: 'TEXT', // JSON of the finish response, so a retried finish can show it again
     demo: 'INTEGER NOT NULL DEFAULT 0',
     demo_destination: 'TEXT',
     demo_distance: 'REAL',
@@ -162,7 +258,7 @@ const ADDED_COLUMNS: Record<string, Record<string, AddedColumn>> = {
   },
 };
 
-function addMissingColumns(db: Database.Database) {
+function addMissingColumns(db: DB) {
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     const existing = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
     for (const [name, spec] of Object.entries(columns)) {

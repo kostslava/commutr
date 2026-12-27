@@ -34,15 +34,17 @@
   "dependencies": {
     "@google/genai": "^3.0.0",
     "@hono/node-server": "^2.1.6",
-    "better-sqlite3": "^13.0.3",
     "csv-parse": "^7.0.3",
     "fflate": "^0.8.3",
     "gtfs-realtime-bindings": "^2.2.0",
-    "hono": "^4.13.17"
+    "hono": "^4.13.17",
+    "jose": "^6.3.1",
+    "libsql": "^0.5.29"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.19.2",
+    "better-sqlite3": "^13.2.0",
     "protobufjs": "8.8.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
