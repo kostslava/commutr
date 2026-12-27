@@ -17,7 +17,7 @@ export function planRoutes(db: DB) {
       c.header('Retry-After', String(limit.retryAfterSec));
       return c.json({ error: { code: 'rate_limited', message: 'Too many trip plans. Try again soon.' }, retry_after_sec: limit.retryAfterSec }, 429);
     }
-    const result = await plan(db, c.get('userId'), body);
+    const result = await plan(db, c.get('userId'), body, { geometry: true });
     if (isPlanError(result)) return c.json({ error: { code: result.code, message: result.message } }, result.status);
     return c.json(result);
   });

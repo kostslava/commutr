@@ -12,7 +12,7 @@
 //   fixed:   a place with known coordinates (src/demoPlaces.ts): stored as is, no network
 //   aliases: short names that reuse the key's best result
 
-import { BUILDERS_CLUB } from '../demoPlaces.js';
+import { BUILDERS_CLUB, SUGGESTED_PLACES } from '../demoPlaces.js';
 
 export type WarmPlace = {
   key: string;
@@ -27,18 +27,15 @@ export type WarmPlace = {
 export const WARM_PLACES: WarmPlace[] = [
   // User 1's demo home, from the same address and coordinates as the seed.
   { key: 'Builders Club', fixed: { name: `${BUILDERS_CLUB.name}, King Street West, Kitchener`, lat: BUILDERS_CLUB.lat, lng: BUILDERS_CLUB.lng, town: BUILDERS_CLUB.town }, aliases: ['Builders'] },
-  { key: 'University of Waterloo', aliases: ['UW', 'UWaterloo'] },
+  // The suggested places in the app: checked entrances, no network.
+  ...SUGGESTED_PLACES.map(({ name, lat, lng, town, aliases }) => ({ key: name, fixed: { name, lat, lng, town }, aliases: [...aliases] })),
   { key: 'Wilfrid Laurier University', aliases: ['Laurier', 'WLU'] },
   { key: 'Conestoga Mall' },
-  { key: 'Waterloo Public Library' },
   // The main library downtown (Central Library, Queen Street North), not a branch.
   { key: 'Kitchener Public Library', query: 'Kitchener Public Library Central Library, Queen Street North, Kitchener', expect: { name: /Central|Queen Street/i, town: 'Kitchener' } },
-  { key: 'Kitchener City Hall' },
   { key: 'Waterloo Park' },
   { key: 'Grand River Hospital' },
   { key: "St. Mary's General Hospital" },
-  // The GO/VIA train station: the GRT stop right outside it.
-  { key: 'Kitchener GO station', stop: 'Victoria / Kitchener Train Station', aliases: ['Kitchener train station', 'Kitchener GO'] },
   // ION stations (and their bus terminals) from the GRT stops data.
   { key: 'University of Waterloo Station', stop: 'University Of Waterloo Station', aliases: ['UW station'] },
   { key: 'Waterloo Public Square Station', stop: 'Waterloo Public Square Station' },
@@ -51,8 +48,6 @@ export const WARM_PLACES: WarmPlace[] = [
   { key: 'Downtown Kitchener' },
   { key: 'The Boardwalk', aliases: ['Boardwalk'] },
   { key: 'Fairview Park Mall', aliases: ['Fairview'] },
-  { key: 'Victoria Park' },
-  { key: 'Kitchener Market', aliases: ['the market'] },
   { key: 'Waterloo Town Square' },
   { key: 'Conestoga College Doon campus' },
   { key: 'RIM Park' },

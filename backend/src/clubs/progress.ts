@@ -52,8 +52,11 @@ export function clubSummaries(db: DB, userId: number, clubId?: number): ClubSumm
   }));
 }
 
-export function clubMembers(db: DB, clubId: number): ClubMember[] {
-  return db
+/** What other members see: the first name only, never an email. */
+const firstName = (name: string) => name.trim().split(/[\s@]/)[0] || 'Member';
+
+export function clubMembers(db: DB, clubId: number, viewerId: number): ClubMember[] {
+  const members = db
     .prepare(
       `SELECT u.id AS user_id, u.name, m.joined_at,
               CASE WHEN m.week_start = ? THEN m.steps_this_week ELSE 0 END AS steps_this_week
@@ -61,6 +64,7 @@ export function clubMembers(db: DB, clubId: number): ClubMember[] {
        WHERE m.club_id = ? ORDER BY steps_this_week DESC, u.name`,
     )
     .all(torontoWeekStart(), clubId) as ClubMember[];
+  return members.map((m) => (m.user_id === viewerId ? m : { ...m, name: firstName(m.name) }));
 }
 
 /** The user's own steps this week in each club they belong to, plus the club's progress. */

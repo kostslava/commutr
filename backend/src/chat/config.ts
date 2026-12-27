@@ -100,6 +100,8 @@ export const USER_LIMITS = {
   discover: { perMinute: 10, perDay: 300 },
   /** Route safety lookups (POST /api/companion/route-safety): a file read, no provider calls. */
   safety: { perMinute: 20, perDay: 200 },
+  /** Street routes (POST /api/route): a reroute every ~10 s for a whole trip, plus mode changes. */
+  route: { perMinute: 20, perDay: 3000 },
 };
 
 // --- Trip planner's share of the Gemini ceilings ----------------------------------

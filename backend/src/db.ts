@@ -136,9 +136,8 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 // One small interface over the `libsql` package (the synchronous, better-sqlite3 style
 // driver for Turso), so local files, in-memory guest databases and the hosted Turso
-// database all run on the same engine. The wrapper hides three libsql quirks: rows from
-// get() carry a `_metadata` field, a lone null parameter is rejected, and nested
-// transactions throw.
+// database all run on the same engine. The wrapper hides three libsql quirks: get()
+// leaves its statement open, a lone null parameter is rejected, and nested transactions throw.
 export type RunResult = { changes: number; lastInsertRowid: number | bigint };
 export type Statement = {
   get(...params: unknown[]): unknown;
@@ -163,11 +162,9 @@ function wrap(raw: Libsql.Database): DB {
     prepare(sql) {
       const st = raw.prepare(sql);
       return {
-        get(...params) {
-          const row = st.get(...bind(params)) as Record<string, unknown> | undefined;
-          if (row && typeof row === 'object') delete row._metadata;
-          return row;
-        },
+        // Through all(), never st.get(): get() leaves the statement open after the first row, which
+        // pins a Turso replica to an old snapshot, so later reads miss writes that already succeeded.
+        get: (...params) => (st.all(...bind(params)) as unknown[])[0],
         all: (...params) => st.all(...bind(params)) as unknown[],
         run: (...params) => st.run(...bind(params)) as RunResult,
       };

@@ -1,18 +1,24 @@
 // Demo data for Commutr. Everything here is FAKE: people, merchants, rewards and clubs.
 // No real businesses, sponsors or government bodies are involved.
 //
-// `npm run seed` wipes every table and refills it. Fixed IDs, no randomness.
+// Two separate jobs:
+// - seedCatalogue(db): merchants, rewards and clubs. Runs on every server start and is all
+//   that `npm run seed` does. Only adds or updates those rows. It never touches users or trips.
+// - seedDemoWorld(db): the catalogue plus demo people and their trips, for a guest's own
+//   private in-memory database (and for tests). Refuses a database that already has users.
 //
 // Dates are written below as they were on the day the seed was authored
 // (SEED_AUTHORED_ON, Toronto time) and shifted on insert so that day becomes
 // "today". That keeps streaks, this week's club steps and recent trips looking
-// current in a demo. Running the seed twice on the same day gives identical data.
+// current in a demo. Seeding twice on the same day gives identical data.
 //
 // Values like distance_km, confidence and points_awarded are hand-picked to look
-// plausible. They are NOT produced by scoring logic (that does not exist yet), and
-// user point balances are hand-set, not summed from trips.
+// plausible. They are NOT produced by scoring logic, and user point balances are
+// hand-set, not summed from trips.
 
-import { openDb } from './db.js';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { openAccountsDb, type DB } from './db.js';
 import { BUILDERS_CLUB } from './demoPlaces.js';
 import { addDays, torontoDate, torontoWeekStart } from './time.js';
 
@@ -143,7 +149,7 @@ const trips: TripSeed[] = [
   { id: 5, user_id: 2, mode: 'walk', started_at: '2026-11-04T21:40:00.000Z', duration_min: 15, path: [P.victoriaPark, P.victoriaParkSouth, P.victoriaPark], point_count: 8, distance_km: 1.2, confidence: 0.85, points_awarded: 10 },
   { id: 6, user_id: 3, mode: 'bike', started_at: '2026-11-03T22:05:00.000Z', duration_min: 13, path: [P.belmont, P.midtownKing, P.uptown], point_count: 10, distance_km: 3.0, confidence: 0.9, points_awarded: 16 },
   { id: 7, user_id: 3, mode: 'walk', started_at: '2026-11-06T17:30:00.000Z', duration_min: 8, path: [P.uptown, P.shawarma], point_count: 6, distance_km: 0.6, confidence: 1.0, points_awarded: 6 },
-  // Car trip: allowed, earns nothing, lowers eco score (no scoring logic yet).
+  // Car trip: allowed, earns nothing, lowers eco score.
   { id: 8, user_id: 4, mode: 'car', started_at: '2026-11-02T14:00:00.000Z', duration_min: 20, path: [P.conestoga, P.uptown, P.fairview], point_count: 12, distance_km: 11.8, confidence: null, points_awarded: 0 },
   // Flagged trip: "bike" at car speed. Confidence below 0.3 earns 0 points (AGENTS.md).
   { id: 9, user_id: 4, mode: 'bike', started_at: '2026-11-04T15:00:00.000Z', duration_min: 11, path: [P.conestoga, P.uptown, P.midtownKing], point_count: 9, distance_km: 9.0, confidence: 0.2, points_awarded: 0, flags: ['speed_too_high', 'car_like_burst'] },
@@ -188,83 +194,122 @@ function fakeGpsPoints(trip: TripSeed) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Wipe and refill
-// ---------------------------------------------------------------------------
-
-const db = openDb();
-
-// Children before parents so foreign keys stay satisfied.
-const TABLES_IN_DELETE_ORDER = [
-  'redemptions',
-  'club_members',
-  'trip_points',
-  'trips',
-  'rewards',
-  'merchants',
-  'clubs',
-  'streaks',
-  'saved_locations',
-  'users',
-];
-
 // --- Relative dates ----------------------------------------------------------
 const SEED_AUTHORED_ON = '2026-11-07'; // the Toronto day the dates above were written for
-const today = torontoDate();
-const shiftDays = Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${SEED_AUTHORED_ON}T12:00:00Z`)) / 86_400_000);
 const TIMESTAMP_KEYS = new Set(['created_at', 'redeemed_at', 'joined_at', 'started_at', 'ended_at', 'timestamp']);
 
-function shiftRow(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row)) {
-    if (typeof v === 'string' && TIMESTAMP_KEYS.has(k)) out[k] = new Date(Date.parse(v) + shiftDays * 86_400_000).toISOString();
-    else if (k === 'last_active_date' && typeof v === 'string') out[k] = addDays(v, shiftDays);
-    else if (k === 'week_start' && v === 'THIS_WEEK') out[k] = torontoWeekStart();
-    else out[k] = v;
-  }
-  return out;
+type Row = Record<string, unknown>;
+
+function dateShifter(): (row: Row) => Row {
+  const shiftDays = Math.round((Date.parse(`${torontoDate()}T12:00:00Z`) - Date.parse(`${SEED_AUTHORED_ON}T12:00:00Z`)) / 86_400_000);
+  const week = torontoWeekStart();
+  return (row) => {
+    const out: Row = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (typeof v === 'string' && TIMESTAMP_KEYS.has(k)) out[k] = new Date(Date.parse(v) + shiftDays * 86_400_000).toISOString();
+      else if (k === 'last_active_date' && typeof v === 'string') out[k] = addDays(v, shiftDays);
+      else if (k === 'week_start' && v === 'THIS_WEEK') out[k] = week;
+      else out[k] = v;
+    }
+    return out;
+  };
 }
 
-const insert = (table: string, raw: Record<string, unknown>) => {
-  const row = shiftRow(raw);
-  const cols = Object.keys(row);
-  db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((c) => '@' + c).join(', ')})`).run(row);
-};
+/** All rows in one statement. They must share the same columns. */
+function insertRows(db: DB, table: string, rows: Row[], suffix = '') {
+  if (!rows.length) return;
+  const cols = Object.keys(rows[0]!);
+  const one = `(${cols.map(() => '?').join(', ')})`;
+  db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES ${rows.map(() => one).join(', ')} ${suffix}`).run(...rows.flatMap((r) => cols.map((c) => r[c])));
+}
 
-let tripPointId = 0;
+// ---------------------------------------------------------------------------
+// Catalogue: safe on every start
+// ---------------------------------------------------------------------------
 
-db.transaction(() => {
-  for (const table of TABLES_IN_DELETE_ORDER) db.prepare(`DELETE FROM ${table}`).run();
+const CATALOGUE: [table: string, rows: Row[]][] = [
+  ['merchants', merchants],
+  ['rewards', rewards],
+  ['clubs', clubs],
+];
 
-  users.forEach((u) => insert('users', u));
-  merchants.forEach((m) => insert('merchants', m));
-  rewards.forEach((r) => insert('rewards', r));
-  redemptions.forEach((r) => insert('redemptions', r));
-  clubs.forEach((c) => insert('clubs', c));
-  clubMembers.forEach((m) => insert('club_members', m));
-  streaks.forEach((s) => insert('streaks', s));
-  savedLocations.forEach((l) => insert('saved_locations', l));
+/** Add or update merchants, rewards and clubs. Returns the rows written: 0 when all are up to date. */
+export function seedCatalogue(db: DB): number {
+  const stale = CATALOGUE.map(([table, rows]) => {
+    const existing = new Map((db.prepare(`SELECT * FROM ${table}`).all() as Row[]).map((r) => [r.id, r]));
+    return [table, rows.filter((row) => Object.entries(row).some(([k, v]) => existing.get(row.id)?.[k] !== v))] as const;
+  }).filter(([, rows]) => rows.length);
+  if (!stale.length) return 0;
+  db.transaction(() => {
+    for (const [table, rows] of stale) {
+      const updates = Object.keys(rows[0]!).filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`);
+      insertRows(db, table, rows, `ON CONFLICT(id) DO UPDATE SET ${updates.join(', ')}`);
+    }
+  })();
+  return stale.reduce((n, [, rows]) => n + rows.length, 0);
+}
 
-  for (const trip of trips) {
-    insert('trips', {
-      id: trip.id,
-      user_id: trip.user_id,
-      mode: trip.mode,
-      status: 'finished',
-      distance_km: trip.distance_km,
-      confidence: trip.confidence,
-      points_awarded: trip.points_awarded,
-      started_at: trip.started_at,
-      ended_at: addMinutes(trip.started_at, trip.duration_min),
-      flags: JSON.stringify(trip.flags ?? []),
-    });
-    for (const p of fakeGpsPoints(trip)) insert('trip_points', { id: ++tripPointId, trip_id: trip.id, ...p });
-  }
-})();
+// ---------------------------------------------------------------------------
+// Demo world: guests' private databases and tests only
+// ---------------------------------------------------------------------------
 
-const counts = Object.fromEntries(
-  [...TABLES_IN_DELETE_ORDER].reverse().map((t) => [t, (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n]),
-);
-db.close();
+/** "Alex Demo", the person a guest plays, gets this id unless told otherwise. */
+const ALEX = 1;
 
-console.log(`Seeded demo data (dates shifted ${shiftDays} day(s) so ${SEED_AUTHORED_ON} = ${today}):`, counts);
+/**
+ * The catalogue, four demo people, their trips, clubs, streaks and saved places.
+ * `userId` is the id for Alex Demo. `tripIdOffset` keeps ids from being reused after a reset.
+ */
+export function seedDemoWorld(db: DB, opts: { userId?: number; tripIdOffset?: number } = {}) {
+  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) throw new Error('seedDemoWorld needs a database without users');
+  const alex = opts.userId ?? ALEX;
+  const tripIdOffset = opts.tripIdOffset ?? 0;
+  const shift = dateShifter();
+  const forUser = (row: Row): Row => shift(row.user_id === ALEX ? { ...row, user_id: alex } : row);
+
+  db.transaction(() => {
+    seedCatalogue(db);
+    insertRows(db, 'users', users.map((u) => shift({ ...u, id: u.id === ALEX ? alex : u.id })));
+    insertRows(db, 'redemptions', redemptions.map(forUser));
+    insertRows(db, 'club_members', clubMembers.map(forUser));
+    insertRows(db, 'streaks', streaks.map(forUser));
+    insertRows(db, 'saved_locations', savedLocations.map(forUser));
+    insertRows(
+      db,
+      'trips',
+      trips.map((t) =>
+        forUser({
+          id: t.id + tripIdOffset,
+          user_id: t.user_id,
+          mode: t.mode,
+          status: 'finished',
+          distance_km: t.distance_km,
+          confidence: t.confidence,
+          points_awarded: t.points_awarded,
+          started_at: t.started_at,
+          ended_at: addMinutes(t.started_at, t.duration_min),
+          flags: JSON.stringify(t.flags ?? []),
+        }),
+      ),
+    );
+    insertRows(db, 'trip_points', trips.flatMap((t) => fakeGpsPoints(t).map((p) => shift({ trip_id: t.id + tripIdOffset, ...p }))));
+  })();
+}
+
+/** Put a guest's private world back to its starting state. Never call this on the accounts database. */
+export function resetDemoWorld(db: DB, userId: number) {
+  db.transaction(() => {
+    const { last } = db.prepare('SELECT COALESCE(MAX(id), 0) AS last FROM trips').get() as { last: number };
+    for (const table of ['redemptions', 'users']) db.exec(`DELETE FROM ${table}`); // trips, clubs, places and streaks cascade
+    seedDemoWorld(db, { userId, tripIdOffset: last });
+  })();
+}
+
+// `npm run seed` / `node dist/seed.js` (the host's start command may still call it): catalogue only.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await import('./env.js');
+  const db = openAccountsDb();
+  const written = seedCatalogue(db);
+  db.close();
+  console.log(written ? `Catalogue updated: ${written} row(s). Accounts and trips untouched.` : 'Catalogue already up to date. Accounts and trips untouched.');
+}

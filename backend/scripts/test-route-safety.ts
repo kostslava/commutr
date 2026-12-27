@@ -15,7 +15,7 @@ const FIXTURE = join(dir, 'ratings.json');
 process.env.SAFETY_RATINGS_FILE = FIXTURE;
 
 const { openDb } = await import('../src/db.js');
-const { currentUser } = await import('../src/currentUser.js');
+const { testUser } = await import('./lib/harness.js');
 const { safetyRoutes } = await import('../src/routes/safety.js');
 const { findRoute, nameMatches } = await import('../src/safety/match.js');
 const R = await import('../src/safety/rating.js');
@@ -47,10 +47,10 @@ const db = openDb(':memory:');
 db.prepare('INSERT INTO users (id, name, email, points) VALUES (1, ?, ?, 0), (2, ?, ?, 0), (3, ?, ?, 0)').run('A', 'a@example.test', 'B', 'b@example.test', 'C', 'c@example.test');
 db.prepare("INSERT INTO saved_locations (user_id, kind, label, lat, lng) VALUES (1, 'home', 'Builders Club', ?, ?)").run(DEMO_ROUTES[0]!.from.lat, DEMO_ROUTES[0]!.from.lng);
 const app = new Hono();
-app.use('/api/*', currentUser(db));
+app.use('/api/*', testUser());
 app.route('/api', safetyRoutes(db));
 const call = async (body: unknown, user = 1) => {
-  const res = await app.request('/api/companion/route-safety', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Demo-User': String(user) }, body: JSON.stringify(body) });
+  const res = await app.request('/api/companion/route-safety', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Test-User': String(user) }, body: JSON.stringify(body) });
   return { status: res.status, json: (await res.json()) as any };
 };
 

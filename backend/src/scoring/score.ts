@@ -16,10 +16,11 @@ export type ScoreInput = {
   nearestStopMeters: (lat: number, lng: number) => number | null;
 };
 
-export type Flag = keyof typeof C.PENALTIES | 'stop_check_unavailable';
+/** Flags outside PENALTIES are information only and cost no confidence. */
+export type Flag = keyof typeof C.PENALTIES | 'stop_check_unavailable' | 'gap_not_counted' | 'fast_part_not_counted';
 
 export type ScoreResult = {
-  /** Distance that counts: no jumps, nothing faster than the mode allows. */
+  /** Distance that counts: no jumps, no implausible gaps, no vehicle stretches. */
   verified_km: number;
   /** null for car trips (not checked). */
   confidence: number | null;
@@ -34,7 +35,7 @@ export type ScoreResult = {
 };
 
 type P = { ll: LatLng; t: number; acc: number | null };
-type Segment = { distKm: number; dtSec: number; kmh: number; jump: boolean };
+type Segment = { distKm: number; dtSec: number; kmh: number; jump: boolean; badGap: boolean };
 
 const round = (n: number, dp: number) => Math.round(n * 10 ** dp) / 10 ** dp;
 
@@ -54,31 +55,16 @@ export function scoreTrip(input: ScoreInput): ScoreResult {
     .map((p) => ({ ll: [p.lat, p.lng] as LatLng, t: Date.parse(p.timestamp), acc: p.accuracy }))
     .filter((p) => Number.isFinite(p.t))
     .sort((a, b) => a.t - b.t);
-  const usable = sorted.filter((p, i) => (p.acc === null || p.acc <= C.MAX_ACCURACY_M) && (i === 0 || p.t !== sorted[i - 1]!.t));
-  const dropped = sorted.length - usable.length;
+  const accurate = sorted.filter((p) => p.acc === null || p.acc <= C.MAX_ACCURACY_M);
+  const usable = accurate.filter((p, i) => i === 0 || p.t !== accurate[i - 1]!.t);
+  const dropped = sorted.length - accurate.length;
 
-  // 2. Ignore jitter: a point only counts as movement if it is MIN_MOVE_M from the last counted one.
-  const moved: P[] = [];
-  for (const p of usable) {
-    const last = moved[moved.length - 1];
-    if (!last || haversineM(last.ll, p.ll) >= C.MIN_MOVE_M) moved.push(p);
-  }
-
-  // 3. Segments. Car trips use the most generous jump limit (transit's) just to drop GPS glitches.
+  // 2-3. Segments between points that really moved. Car trips use the most generous jump limit
+  // (transit's) just to drop GPS glitches, and have no gap rule: a hidden drive still costs eco score.
   const limits = mode === 'car' ? null : C.SPEED_LIMITS[mode];
-  const jumpKmh = limits?.jumpKmh ?? C.SPEED_LIMITS.transit.jumpKmh;
-  const segments: Segment[] = [];
-  for (let i = 1; i < moved.length; i++) {
-    const a = moved[i - 1]!, b = moved[i]!;
-    const distKm = haversineKm(a.ll, b.ll);
-    const dtSec = (b.t - a.t) / 1000;
-    const kmh = dtSec > 0 ? distKm / (dtSec / 3600) : Infinity;
-    // A gap alone is fine; it only counts when the position jumps impossibly far for the time.
-    const jump = distKm * 1000 >= C.JUMP_MIN_DISTANCE_M && kmh > jumpKmh;
-    segments.push({ distKm, dtSec, kmh, jump });
-  }
+  const { moved, segments } = buildSegments(thin(usable), limits?.jumpKmh ?? C.SPEED_LIMITS.transit.jumpKmh, limits?.gapMaxKmh ?? Infinity);
   const jumps = segments.filter((s) => s.jump).length;
-  const real = segments.filter((s) => !s.jump && s.dtSec > 0);
+  const real = segments.filter((s) => !s.jump && !s.badGap && s.dtSec > 0);
   const realKm = real.reduce((sum, s) => sum + s.distKm, 0);
   const realSec = real.reduce((sum, s) => sum + s.dtSec, 0);
   const avgKmh = realSec > 0 ? realKm / (realSec / 3600) : null;
@@ -96,9 +82,11 @@ export function scoreTrip(input: ScoreInput): ScoreResult {
     return { verified_km: round(realKm, 3), confidence: null, flags: [], stats };
   }
 
-  // 4. Verified km: no jumps, and nothing faster than the mode's burst limit (e.g. car stretches of a "walk").
+  // 4. Verified km: no jumps or implausible gaps, no vehicle stretches (e.g. a bus ride inside
+  // a "walk"), and no single segment faster than the mode's burst limit.
   const maxCountedKmh = limits.carBurstKmh ?? limits.jumpKmh;
-  const verifiedKm = real.filter((s) => s.kmh <= maxCountedKmh).reduce((sum, s) => sum + s.distKm, 0);
+  const vehicle = vehicleSegments(moved, segments, limits);
+  const verifiedKm = segments.reduce((sum, s, i) => sum + (vehicle[i] || s.dtSec <= 0 || s.kmh > maxCountedKmh ? 0 : s.distKm), 0);
 
   // 5. Checks.
   if (avgKmh !== null && avgKmh > limits.avgMaxKmh) flags.add('speed_too_high');
@@ -107,6 +95,9 @@ export function scoreTrip(input: ScoreInput): ScoreResult {
 
   if (jumps > 0) flags.add('impossible_jump');
 
+  if (segments.some((s) => s.badGap)) flags.add('gap_not_counted');
+  if (segments.some((s, i) => vehicle[i] && !s.badGap && !s.jump && s.distKm > 0)) flags.add('fast_part_not_counted');
+
   if (usable.length < C.MIN_POINTS) flags.add('too_few_points');
 
   const medianAcc = median(usable.flatMap((p) => (p.acc === null ? [] : [p.acc])));
@@ -114,7 +105,8 @@ export function scoreTrip(input: ScoreInput): ScoreResult {
     flags.add('poor_accuracy');
   }
 
-  const speeds = real.filter((s) => s.distKm > 0).map((s) => s.kmh);
+  // Waits split off by buildSegments (under MIN_MOVE_M) are not movement.
+  const speeds = real.filter((s) => s.distKm * 1000 >= C.MIN_MOVE_M).map((s) => s.kmh);
   if (speeds.length >= C.CONSTANT_SPEED_MIN_SEGMENTS) {
     const mean = speeds.reduce((a, b) => a + b, 0) / speeds.length;
     const sd = Math.sqrt(speeds.reduce((a, b) => a + (b - mean) ** 2, 0) / speeds.length);
@@ -148,18 +140,106 @@ export function scoreTrip(input: ScoreInput): ScoreResult {
   return { verified_km: round(verifiedKm, 3), confidence, flags: [...flags], stats };
 }
 
+function thin(points: P[]): P[] {
+  const out: P[] = [];
+  for (const p of points) if (!out.length || (p.t - out[out.length - 1]!.t) / 1000 >= C.MIN_STEP_SEC) out.push(p);
+  return out;
+}
+
+// Turns usable points into movement. A point counts only once it is MIN_MOVE_M from the last
+// counted one (GPS jitter). When the phone goes quiet after standing still, the wait becomes
+// its own segment, so waiting at a stop can't be averaged into the ride that follows.
+function buildSegments(usable: P[], jumpKmh: number, gapMaxKmh: number): { moved: P[]; segments: Segment[] } {
+  const moved: P[] = [];
+  const segments: Segment[] = [];
+  const push = (p: P) => {
+    const last = moved[moved.length - 1];
+    moved.push(p);
+    if (!last) return;
+    const distKm = haversineKm(last.ll, p.ll);
+    const dtSec = (p.t - last.t) / 1000;
+    const kmh = dtSec > 0 ? distKm / (dtSec / 3600) : Infinity;
+    const jump = distKm * 1000 >= C.JUMP_MIN_DISTANCE_M && kmh > jumpKmh;
+    segments.push({ distKm, dtSec, kmh, jump, badGap: !jump && dtSec > C.GAP_SEC && kmh > gapMaxKmh });
+  };
+  for (const [i, p] of usable.entries()) {
+    const last = moved[moved.length - 1];
+    if (last && haversineM(last.ll, p.ll) < C.MIN_MOVE_M) continue;
+    const before = usable[i - 1];
+    if (before && before !== last && (p.t - before.t) / 1000 >= C.WAIT_SPLIT_SEC) push(before);
+    push(p);
+  }
+  return { moved, segments };
+}
+
+// Which segments belong to a vehicle (or can't be trusted) and earn nothing:
+//   - jumps and implausible gaps;
+//   - any window of BURST_WINDOW_SEC averaging above the mode's sustained limit, or of
+//     VEHICLE_WINDOW_SEC above its burst limit, from its first to its last fast segment, so
+//     the slow honest part on either side of the ride keeps its points;
+//   - slow bits shorter than VEHICLE_MERGE_SEC between two of those, or shorter than
+//     VEHICLE_EDGE_SEC between one of those and the start or end of the trip.
+function vehicleSegments(points: P[], segments: Segment[], limits: C.SpeedLimits): boolean[] {
+  const out = segments.map((s) => s.jump || s.badGap);
+
+  const markWindows = (windowSec: number, maxKmh: number) => {
+    let from = 0; // windows never cross a jump or an implausible gap
+    for (let end = 0; end <= segments.length; end++) {
+      if (end < segments.length && !segments[end]!.jump && !segments[end]!.badGap) continue;
+      let j = from;
+      for (let i = from; i < end; i++) {
+        while (j <= end && (points[j]!.t - points[i]!.t) / 1000 < windowSec) j++;
+        if (j > end) break;
+        if (windowKmh(points, i, j) <= maxKmh) continue;
+        let a = i, b = j - 1;
+        while (a < b && segments[a]!.kmh <= limits.sustainedMaxKmh) a++;
+        while (b > a && segments[b]!.kmh <= limits.sustainedMaxKmh) b--;
+        out.fill(true, a, b + 1);
+      }
+      from = end + 1;
+    }
+  };
+  markWindows(C.BURST_WINDOW_SEC, limits.sustainedMaxKmh);
+  if (limits.carBurstKmh !== null) markWindows(C.VEHICLE_WINDOW_SEC, limits.carBurstKmh);
+
+  let last = -1; // last vehicle segment so far
+  for (let i = 0; i < segments.length; i++) {
+    if (!out[i]) continue;
+    const slowSec = (points[i]!.t - points[last + 1]!.t) / 1000;
+    if (slowSec < (last >= 0 ? C.VEHICLE_MERGE_SEC : C.VEHICLE_EDGE_SEC)) out.fill(true, last + 1, i);
+    last = i;
+  }
+  if (last >= 0 && (points[points.length - 1]!.t - points[last + 1]!.t) / 1000 < C.VEHICLE_EDGE_SEC) out.fill(true, last + 1);
+  return out;
+}
+
+// Average speed from point i to j, measured through the middle point: GPS wobble hardly
+// lengthens two long lines, while a sum of many short ones can make a jog look like a bus.
+function windowKmh(points: P[], i: number, j: number): number {
+  const a = points[i]!, b = points[j]!;
+  const half = (a.t + b.t) / 2;
+  let m = i;
+  while (m < j && points[m]!.t < half) m++;
+  const mid = points[m]!;
+  return (haversineKm(a.ll, mid.ll) + haversineKm(mid.ll, b.ll)) / ((b.t - a.t) / 3_600_000);
+}
+
 // Any rolling window of at least BURST_WINDOW_SEC whose average speed exceeds the
-// threshold. Jump segments contribute no distance so a teleport isn't a "burst".
+// threshold. Jumps contribute no distance (a teleport isn't a "burst") and implausible gaps
+// neither distance nor time (they already earn nothing and carry no penalty).
 function hasCarLikeBurst(points: P[], segments: Segment[], thresholdKmh: number): boolean {
-  const cumKm = [0];
-  for (const s of segments) cumKm.push(cumKm[cumKm.length - 1]! + (s.jump ? 0 : s.distKm));
+  const cumKm = [0], cumSec = [0];
+  for (const s of segments) {
+    cumKm.push(cumKm[cumKm.length - 1]! + (s.jump || s.badGap ? 0 : s.distKm));
+    cumSec.push(cumSec[cumSec.length - 1]! + (s.badGap ? 0 : s.dtSec));
+  }
 
   let j = 0;
   for (let i = 0; i < points.length; i++) {
     if (j < i) j = i;
-    while (j < points.length && (points[j]!.t - points[i]!.t) / 1000 < C.BURST_WINDOW_SEC) j++;
+    while (j < points.length && cumSec[j]! - cumSec[i]! < C.BURST_WINDOW_SEC) j++;
     if (j >= points.length) break;
-    const hours = (points[j]!.t - points[i]!.t) / 3_600_000;
+    const hours = (cumSec[j]! - cumSec[i]!) / 3600;
     if (hours > 0 && (cumKm[j]! - cumKm[i]!) / hours > thresholdKmh) return true;
   }
   return false;

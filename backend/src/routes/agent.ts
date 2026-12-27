@@ -1,6 +1,6 @@
 // Tool endpoints for the ElevenLabs live voice agent: /api/agent/*.
-// Mounted behind agentAuth (X-Agent-Secret) and the normal current-user middleware
-// (X-Demo-User, default user 1). See docs/agent-tools.md.
+// Mounted behind agentAuth (X-Agent-Secret), always acting for one demo person in a
+// separate in-memory demo world (see api.ts), never a real account. See docs/agent-tools.md.
 //
 // Every response has `ok` and a short spoken `summary`. Expected refusals (no
 // confirm, can't afford, trip already running, place not found) are 200 with

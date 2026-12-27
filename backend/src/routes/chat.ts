@@ -79,7 +79,7 @@ export function chatRoutes(db: DB) {
   return r;
 }
 
-// Public: an <audio src> can't send X-Demo-User. Hashes are unguessable (sha256).
+// Public: an <audio src> only gets a file name. Hashes are unguessable (sha256).
 export const chatAudioRoutes = new Hono();
 
 chatAudioRoutes.get('/chat/audio/:hash', async (c) => {

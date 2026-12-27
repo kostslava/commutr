@@ -1,6 +1,6 @@
 // Finishing a trip: score it, then apply every side effect in ONE transaction:
 // trip row, user points (with the daily cap), trust multiplier, eco score,
-// streak and club steps. Numbers come from ./config.ts.
+// streak, club steps and the stored response (so a retry can show it again). Numbers come from ./config.ts.
 
 import type { DB } from '../db.js';
 import { displayStreak, type DisplayStreak } from '../streak.js';
@@ -9,6 +9,11 @@ import { nearestStopMeters } from '../transit/staticGtfs.js';
 import * as C from './config.js';
 import type { Mode } from './config.js';
 import { scoreTrip, type Flag, type GpsPoint } from './score.js';
+
+export type Destination = { name: string; lat: number; lng: number };
+export type DestinationColumns = { dest_name: string | null; dest_lat: number | null; dest_lng: number | null };
+export const destinationOf = (t: DestinationColumns): Destination | null =>
+  t.dest_lat === null || t.dest_lng === null ? null : { name: t.dest_name ?? '', lat: t.dest_lat, lng: t.dest_lng };
 
 export type FinishResult = {
   trip: {
@@ -22,15 +27,19 @@ export type FinishResult = {
     points_awarded: number;
     capped: boolean;
     flags: Flag[];
+    destination: Destination | null;
+    /** Decided by the server while points came in; says nothing about points earned. */
+    arrived: boolean;
+    simulated: boolean;
   };
   user: { points: number; eco_score: number };
   streak: DisplayStreak;
   steps_added: number;
 };
 
-export type FinishError = { status: 404 | 409; code: 'not_found' | 'trip_not_active'; message: string };
+export type FinishError = { status: 404 | 409; code: 'not_found' | 'trip_not_active'; message: string; result?: unknown };
 
-type TripRow = { id: number; user_id: number; mode: Mode; status: string; started_at: string };
+type TripRow = { id: number; user_id: number; mode: Mode; status: string; started_at: string; arrived_at: string | null; simulated: number; result: string | null } & DestinationColumns;
 type UserRow = { points: number; eco_score: number; trust_multiplier: number };
 type StreakRow = { current_days: number; longest_days: number; last_active_date: string | null };
 
@@ -47,19 +56,20 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
  */
 export function finishTrip(db: DB, userId: number, tripId: number, endedAt: (points: GpsPoint[]) => string): FinishResult | FinishError {
   return db.transaction((): FinishResult | FinishError => {
-    const trip = db.prepare('SELECT id, user_id, mode, status, started_at FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId) as TripRow | undefined;
+    const trip = db.prepare('SELECT id, user_id, mode, status, started_at, dest_name, dest_lat, dest_lng, arrived_at, simulated, result FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId) as TripRow | undefined;
     if (!trip) return { status: 404, code: 'not_found', message: `No trip ${tripId}` };
-    if (trip.status !== 'active') return { status: 409, code: 'trip_not_active', message: `Trip ${tripId} is already finished` };
+    if (trip.status !== 'active') return { status: 409, code: 'trip_not_active', message: `Trip ${tripId} is already finished`, result: trip.result ? JSON.parse(trip.result) : null };
 
     const points = db.prepare('SELECT lat, lng, accuracy, timestamp FROM trip_points WHERE trip_id = ? ORDER BY timestamp, id').all(tripId) as GpsPoint[];
     const ended_at = endedAt(points);
 
-    // Previous finished trip: where (its last GPS point) and when it ended.
-    const prev = db
+    // Previous finished trip: where (its last GPS point) and when it ended. Simulated walks
+    // aren't real places the user was, so they neither get nor cause this check.
+    const prev = trip.simulated ? undefined : db
       .prepare(
         `SELECT t.ended_at, p.lat, p.lng FROM trips t
          JOIN trip_points p ON p.trip_id = t.id
-         WHERE t.user_id = ? AND t.status = 'finished' AND t.id != ?
+         WHERE t.user_id = ? AND t.status = 'finished' AND t.simulated = 0 AND t.id != ?
          ORDER BY t.ended_at DESC, p.timestamp DESC LIMIT 1`,
       )
       .get(userId, tripId) as { ended_at: string; lat: number; lng: number } | undefined;
@@ -130,13 +140,7 @@ export function finishTrip(db: DB, userId: number, tripId: number, endedAt: (poi
       ).run(week, stepsAdded, week, userId);
     }
 
-    // --- Trip row -----------------------------------------------------------------
-    db.prepare(
-      `UPDATE trips SET status = 'finished', ended_at = ?, distance_km = ?, confidence = ?, points_awarded = ?,
-                        flags = ?, eco_delta = ?, trust_delta = ? WHERE id = ?`,
-    ).run(ended_at, km, confidence, pointsAwarded, JSON.stringify(score.flags), ecoDelta, trustDelta, tripId);
-
-    return {
+    const result: FinishResult = {
       trip: {
         id: trip.id,
         mode: trip.mode,
@@ -148,10 +152,21 @@ export function finishTrip(db: DB, userId: number, tripId: number, endedAt: (poi
         points_awarded: pointsAwarded,
         capped: pointsAwarded < rawPoints,
         flags: score.flags,
+        destination: destinationOf(trip),
+        arrived: trip.arrived_at !== null,
+        simulated: trip.simulated === 1,
       },
       user: { points: user.points + pointsAwarded, eco_score: ecoScore },
       streak: displayStreak(streak, ended_at),
       steps_added: stepsAdded,
     };
+
+    // --- Trip row -----------------------------------------------------------------
+    db.prepare(
+      `UPDATE trips SET status = 'finished', ended_at = ?, distance_km = ?, confidence = ?, points_awarded = ?,
+                        flags = ?, eco_delta = ?, trust_delta = ?, result = ? WHERE id = ?`,
+    ).run(ended_at, km, confidence, pointsAwarded, JSON.stringify(score.flags), ecoDelta, trustDelta, JSON.stringify(result), tripId);
+
+    return result;
   })();
 }

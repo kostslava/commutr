@@ -10,6 +10,7 @@
 
 import type { DB } from '../db.js';
 import { haversineKm, type LatLng } from '../geo.js';
+import { SUGGESTED_PLACES } from '../demoPlaces.js';
 import * as P from './config.js';
 import { geocode } from './geocode.js';
 
@@ -75,9 +76,11 @@ const norm = (s: string) =>
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9 ]+/g, ' ')
-    .replace(/\b(my|the|to|go|get|take me|please)\b/g, ' ')
+    .replace(/\b(my|the|please)\b/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    // Only at the start: "go to the market", but "Kitchener GO station" keeps its name.
+    .replace(/^((take me|get me|go|get|to) )+(?=\S)/, '');
 
 export type DestinationInput = string | { name: string; lat: number; lng: number };
 
@@ -105,21 +108,32 @@ export class PlaceBook {
 
 export type Resolved = { ok: true; candidates: Place[]; usedSearch: boolean } | { ok: false; code: 'destination_not_found' | 'search_unavailable' };
 
+type SavedRow = { kind: 'home' | 'favourite'; label: string; lat: number; lng: number };
+
+/** The user's own saved place with this name, if any. */
+function savedMatch(db: DB, userId: number, q: string): SavedRow | undefined {
+  if (!q) return undefined;
+  const saved = db.prepare('SELECT kind, label, lat, lng FROM saved_locations WHERE user_id = ? ORDER BY id').all(userId) as SavedRow[];
+  return saved.find((s) => {
+    const label = norm(s.label);
+    return (s.kind === 'home' && (q === 'home' || q === 'house')) || (!!label && q === label);
+  });
+}
+
+/** Where a saved place named `input` is right now, or null (for the plan cache key). */
+export function savedPlaceAt(db: DB, userId: number, input: DestinationInput): LatLng | null {
+  const s = typeof input === 'string' ? savedMatch(db, userId, norm(input)) : undefined;
+  return s ? [s.lat, s.lng] : null;
+}
+
+/** The suggested places by name: exact, checked points that need no search. */
+const SUGGESTED = new Map(SUGGESTED_PLACES.flatMap((p) => [p.name, ...p.aliases].map((n) => [norm(n), p] as const)));
+
 function localMatches(db: DB, userId: number, text: string, book: PlaceBook): Place[] {
   const q = norm(text);
   if (!q) return [];
-  const saved = db.prepare('SELECT kind, label, lat, lng FROM saved_locations WHERE user_id = ? ORDER BY id').all(userId) as {
-    kind: 'home' | 'favourite';
-    label: string;
-    lat: number;
-    lng: number;
-  }[];
-  for (const s of saved) {
-    const label = norm(s.label);
-    if ((s.kind === 'home' && (q === 'home' || q === 'house')) || (label && q === label)) {
-      return [book.add({ safe_name: s.kind === 'home' ? 'your home' : 'your saved place', display_name: s.label, kind: 'saved', at: [s.lat, s.lng] })];
-    }
-  }
+  const s = savedMatch(db, userId, q);
+  if (s) return [book.add({ safe_name: s.kind === 'home' ? 'your home' : 'your saved place', display_name: s.label, kind: 'saved', at: [s.lat, s.lng] })];
   const merchants = db.prepare('SELECT name, lat, lng FROM merchants WHERE lat IS NOT NULL AND lng IS NOT NULL ORDER BY id').all() as { name: string; lat: number; lng: number }[];
   const hits = merchants.filter((m) => {
     const n = norm(m.name);
@@ -141,17 +155,27 @@ export function nameMatch(requested: string, name: string): number {
   return n / want.size;
 }
 
+/** Someone who wants the stop says so: "Victoria Park" is the park, "Victoria Park station" the ION stop. */
+const WANTS_STOP = /\b(station|stop|terminal|platform|ion|lrt)\b/i;
+/** Exact name, ignoring a branch after a dash: "Kitchener Public Library - Main" is a Kitchener Public Library. */
+const sameName = (requested: string, name: string) => norm(name.split(', ')[0]!.split(' - ')[0]!) === norm(requested);
+
 /**
- * Best match first: by word overlap with the requested text, ties broken by distance
+ * Best match first: by word overlap with the requested text, then exact names, then
+ * real places before stops and district outlines of the same name, then distance
  * from the origin. (Nominatim's own order can put "Kitchener Public Library" before
  * "Waterloo Public Library" for the query "Waterloo Public Library".)
  */
-export function rankResults<T extends { name: string; lat: number; lng: number }>(requested: string, results: T[], origin: LatLng | null): T[] {
+export function rankResults<T extends { name: string; lat: number; lng: number; area?: boolean; stop?: boolean }>(requested: string, results: T[], origin: LatLng | null): T[] {
+  const wantsStop = WANTS_STOP.test(requested);
+  const minor = (r: T) => Number(!!r.area || (!!r.stop && !wantsStop));
   return results
-    .map((r, i) => ({ r, i, score: nameMatch(requested, r.name), km: origin ? haversineKm(origin, [r.lat, r.lng]) : 0 }))
-    .sort((a, b) => b.score - a.score || a.km - b.km || a.i - b.i)
+    .map((r, i) => ({ r, i, minor: minor(r), exact: Number(sameName(requested, r.name)), score: nameMatch(requested, r.name), km: origin ? haversineKm(origin, [r.lat, r.lng]) : 0 }))
+    .sort((a, b) => b.score - a.score || b.exact - a.exact || a.minor - b.minor || a.km - b.km || a.i - b.i)
     .map((x) => x.r);
 }
+
+const MAX_CANDIDATES = 3;
 
 /** Resolve the destination into up to 3 candidates, best first. */
 export async function resolveDestination(db: DB, userId: number, input: DestinationInput, book: PlaceBook, timeoutMs: number, origin: LatLng | null = null): Promise<Resolved> {
@@ -161,12 +185,15 @@ export async function resolveDestination(db: DB, userId: number, input: Destinat
   const local = localMatches(db, userId, input, book);
   if (local.length) return { ok: true, candidates: local, usedSearch: false };
 
+  const known = SUGGESTED.get(norm(input));
+  if (known) return { ok: true, candidates: [book.add({ safe_name: known.name, display_name: known.name, kind: 'search', at: [known.lat, known.lng] })], usedSearch: true };
+
   const found = await geocode(input, Math.min(timeoutMs, P.GEOCODE_TIMEOUT_MS));
   if (!found.ok) return { ok: false, code: 'search_unavailable' };
   if (!found.results.length) return { ok: false, code: 'destination_not_found' };
   return {
     ok: true,
-    candidates: rankResults(input, found.results, origin).map((r) => book.add({ safe_name: r.name, display_name: r.name, kind: 'search', at: [r.lat, r.lng] })),
+    candidates: rankResults(input, found.results, origin).slice(0, MAX_CANDIDATES).map((r) => book.add({ safe_name: r.name, display_name: r.name, kind: 'search', at: [r.lat, r.lng] })),
     usedSearch: true,
   };
 }

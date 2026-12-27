@@ -39,6 +39,38 @@ export const WALK_ONLY_BELOW_KM = 0.4;
 /** Destinations farther than this (straight line) are refused: outside the planner's area. */
 export const MAX_TRIP_KM = 40;
 
+// --- Street routes (Valhalla, see street.ts) -----------------------------------
+
+/** Read per request, so tests can point it at the mock. "off" = always estimate. */
+export const valhallaBaseUrl = () => process.env.VALHALLA_BASE_URL || 'https://valhalla1.openstreetmap.de';
+export const VALHALLA_CLIENT_ID = 'commutr-demo';
+/** One request; also the longest a caller waits for a route. */
+export const STREET_TIMEOUT_MS = Number(env.STREET_TIMEOUT_MS || 2_500);
+/** Whole-server ceiling: this many a second on average, with short bursts. */
+export const STREET_PER_SECOND = Number(env.STREET_PER_SECOND || 2);
+export const STREET_BURST = Number(env.STREET_BURST || 8);
+/** Longer queue than this: answer with an estimate instead. */
+export const STREET_MAX_QUEUE_MS = 1_000;
+export const STREET_CACHE_MS = 6 * 60 * 60_000;
+export const STREET_CACHE_MAX = 500;
+/** "No route" and unusable answers are asked again after this. */
+export const STREET_NO_ROUTE_CACHE_MS = 60_000;
+/** After this many failures in a row, leave the server alone for a while. */
+export const STREET_FAILURES_BEFORE_REST = 3;
+export const STREET_REST_MS = Number(env.STREET_REST_MS || 20_000);
+/** The nearest street must be this close to each end. */
+export const STREET_MAX_SNAP_M = 150;
+/** Longest believable route: straight line x this + the extra (e.g. going round an expressway). */
+export const STREET_MAX_DETOUR = 5;
+export const STREET_EXTRA_DETOUR_KM = 2;
+/** All street routes of one set of options; estimates fill in for whatever is late. */
+export const STREET_OPTIONS_BUDGET_MS = 3_000;
+/** Bus candidates that get real walking routes, and how much better the next one must look. */
+export const MAX_TRANSIT_REFINED = 3;
+export const TRANSIT_REFINE_SLACK_MIN = 1;
+/** Closer than this, there is nothing to route. */
+export const STREET_MIN_M = 15;
+
 // --- Transit (direct routes only, no transfers) --------------------------------
 
 /** Stops this close (straight line) to the origin or destination are candidates. */
@@ -97,4 +129,5 @@ export const GEOCODE_WARM_MS = 30 * 24 * 60 * 60_000;
 export const KW_VIEWBOX = { west: -80.62, north: 43.53, east: -80.37, south: 43.37 };
 export const inKwArea = (lat: number, lng: number) =>
   lat >= KW_VIEWBOX.south && lat <= KW_VIEWBOX.north && lng >= KW_VIEWBOX.west && lng <= KW_VIEWBOX.east;
+export const OUTSIDE_AREA_MESSAGE = 'Commutr only plans trips inside Kitchener-Waterloo.';
 export const OSM_ATTRIBUTION = 'Search: © OpenStreetMap contributors (Nominatim)';

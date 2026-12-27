@@ -1,8 +1,10 @@
 // Trip options, computed in code. Every number the planner returns comes from here.
 //
-//   walk / bike: straight line x detour factor, at a fixed speed
+//   walk / bike: the street route that is also drawn (street.ts), at a fixed speed;
+//                straight line x detour factor when no street route is available
 //   transit:     direct GRT routes only. A stop near each end, on the same route
-//                shape, in the right order. Ride length is measured along the shape.
+//                shape, in the right order. Ride length is measured along the shape,
+//                and the drawn path is that part of the shape plus the walks at each end.
 //                Next bus: live trip-updates prediction, else an estimate from live
 //                vehicle positions, else unknown (a default wait is assumed).
 //   points:      the real scoring formula (scoring/apply.ts) with confidence 1.0,
@@ -17,6 +19,7 @@ import { getStaticFeeds, onStaticReload, type Stop } from '../transit/staticGtfs
 import { getArrivals, type ArrivalIndex } from '../transit/tripUpdates.js';
 import * as P from './config.js';
 import type { Origin, Place } from './places.js';
+import { estimateRoute, streetRoute, type RouteSource, type StreetRoute } from './street.js';
 
 export type PlanMode = 'walk' | 'bike' | 'transit';
 export const PLAN_MODES: readonly PlanMode[] = ['walk', 'bike', 'transit'];
@@ -43,6 +46,10 @@ export type PlanOption = {
   eco_note: string;
   steps: string[];
   next_bus: NextBus | null;
+  /** The line to draw, from the exact start to the exact destination. */
+  path: LatLng[];
+  /** "street": measured along streets (transit: along the GRT route). "estimate": some of it is a straight line. */
+  source: RouteSource;
 };
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -105,10 +112,31 @@ function shapes(): ShapeInfo[] {
   return out;
 }
 
+type OnShape = { distM: number; alongKm: number };
+
 /** Nearest position on the shape: distance to it (m) and how far along the shape (km). */
-function project(s: ShapeInfo, p: LatLng): { distM: number; alongKm: number } {
+function project(s: ShapeInfo, p: LatLng): OnShape {
+  let best: OnShape = { distM: Infinity, alongKm: 0 };
+  eachSegment(s, p, (x) => {
+    if (x.distM < best.distM) best = x;
+  });
+  return best;
+}
+
+/** Every time the shape passes within `maxM` of the point (loops and out-and-back routes pass twice). */
+function passes(s: ShapeInfo, p: LatLng, maxM: number): OnShape[] {
+  const out: OnShape[] = [];
+  let current: OnShape | null = null;
+  eachSegment(s, p, (x) => {
+    if (x.distM > maxM) current = null;
+    else if (!current) out.push((current = { ...x }));
+    else if (x.distM < current.distM) Object.assign(current, x);
+  });
+  return out;
+}
+
+function eachSegment(s: ShapeInfo, p: LatLng, visit: (x: OnShape) => void) {
   const kx = 111_320 * Math.cos((p[0] * Math.PI) / 180), ky = 110_574;
-  let best = { distM: Infinity, alongKm: 0 };
   for (let k = 1; k < s.pts.length; k++) {
     const a = s.pts[k - 1]!, b = s.pts[k]!;
     const ax = (a[1] - p[1]) * kx, ay = (a[0] - p[0]) * ky;
@@ -116,10 +144,31 @@ function project(s: ShapeInfo, p: LatLng): { distM: number; alongKm: number } {
     const dx = bx - ax, dy = by - ay;
     const len2 = dx * dx + dy * dy;
     const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len2));
-    const d = Math.hypot(ax + t * dx, ay + t * dy);
-    if (d < best.distM) best = { distM: d, alongKm: s.cum[k - 1]! + t * (s.cum[k]! - s.cum[k - 1]!) };
+    visit({ distM: Math.hypot(ax + t * dx, ay + t * dy), alongKm: s.cum[k - 1]! + t * (s.cum[k]! - s.cum[k - 1]!) });
   }
-  return best;
+}
+
+/** The part of the shape between two distances along it. */
+function sliceShape(s: ShapeInfo, fromKm: number, toKm: number): LatLng[] {
+  const at = (km: number): LatLng => {
+    let k = s.cum.findIndex((c) => c >= km);
+    if (k <= 0) k = k < 0 ? s.cum.length - 1 : 1;
+    const a = s.pts[k - 1]!, b = s.pts[k]!, len = s.cum[k]! - s.cum[k - 1]!;
+    const t = len > 0 ? Math.min(1, Math.max(0, (km - s.cum[k - 1]!) / len)) : 0;
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  };
+  return [at(fromKm), ...s.pts.filter((_, k) => s.cum[k]! > fromKm && s.cum[k]! < toKm), at(toKm)];
+}
+
+const samePoint = (a: LatLng, b: LatLng) => a[0] === b[0] && a[1] === b[1];
+/** Pieces joined into one line, rounded to about 0.1 m, without repeated points. */
+function joinPath(...pieces: LatLng[][]): LatLng[] {
+  const out: LatLng[] = [];
+  for (const [lat, lng] of pieces.flat()) {
+    const p: LatLng = [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6];
+    if (!out.length || !samePoint(out[out.length - 1]!, p)) out.push(p);
+  }
+  return out;
 }
 
 function stopsNear(at: LatLng, radiusM: number): { stop: Stop; feed: number; m: number }[] {
@@ -146,12 +195,14 @@ export function transitCandidates(origin: LatLng, dest: LatLng): TransitCandidat
   const best = new Map<string, TransitCandidate & { score: number }>();
   for (const s of shapes()) {
     // Only stops from the route's own feed (a bus platform next to the ION track isn't an ION stop).
-    const on1 = near1.filter((x) => x.feed === s.feed).map((x) => ({ ...x, pr: project(s, [x.stop.lat, x.stop.lng]) })).filter((x) => x.pr.distM <= P.STOP_ON_SHAPE_M);
+    const on1 = near1.filter((x) => x.feed === s.feed).flatMap((x) => passes(s, [x.stop.lat, x.stop.lng], P.STOP_ON_SHAPE_M).map((pr) => ({ ...x, pr })));
     if (!on1.length) continue;
-    const on2 = near2.filter((x) => x.feed === s.feed).map((x) => ({ ...x, pr: project(s, [x.stop.lat, x.stop.lng]) })).filter((x) => x.pr.distM <= P.STOP_ON_SHAPE_M);
+    const on2 = near2.filter((x) => x.feed === s.feed).flatMap((x) => passes(s, [x.stop.lat, x.stop.lng], P.STOP_ON_SHAPE_M).map((pr) => ({ ...x, pr })));
     for (const a of on1) {
       for (const b of on2) {
         const rideKm = b.pr.alongKm - a.pr.alongKm;
+        // The bus reached this stop earlier on the way: nobody rides past it and round again.
+        if (on2.some((x) => x.stop.id === b.stop.id && x.pr.alongKm > a.pr.alongKm && x.pr.alongKm < b.pr.alongKm)) continue;
         if (rideKm < P.MIN_RIDE_KM) continue; // wrong direction, or not worth it
         const walkToKm = (a.m / 1000) * P.DETOUR.walk;
         const walkFromKm = (b.m / 1000) * P.DETOUR.walk;
@@ -212,75 +263,108 @@ export async function liveData(timeoutMs: number): Promise<LiveData> {
   return { arrivals, vehicles };
 }
 
-/** All options from origin to the place, fastest first. Never throws. */
-export function computeOptions(origin: Origin, place: Place, status: UserStatus, live: LiveData, now = Date.now()): PlanOption[] {
+type Links = { to: StreetRoute; from: StreetRoute };
+const stopAt = (s: Stop): LatLng => [s.lat, s.lng];
+
+/** One transit candidate with its walks at each end, or null when no bus is coming. */
+function transitOption(c: TransitCandidate, links: Links, origin: Origin, place: Place, status: UserStatus, live: LiveData, now: number): PlanOption | null {
+  const walkToMin = minutesAt(links.to.km, P.SPEED_KMH.walk);
+  const bus = nextBus(c, walkToMin, live.arrivals, live.vehicles, now);
+  // With working live predictions, a route with no bus in the next hour isn't running now (e.g. night-only routes).
+  if (!bus && live.arrivals.ok) return null;
+  const startRideMin = bus ? Math.max(walkToMin, bus.minutes) : walkToMin + P.DEFAULT_WAIT_MIN;
+  const minutes = Math.max(1, Math.round(startRideMin + minutesAt(c.rideKm, P.SPEED_KMH.bus) + minutesAt(links.from.km, P.SPEED_KMH.walk)));
+  const rideKm = round1(c.rideKm);
+  const stop = (s: Stop) => `${s.name}${s.code ? ` (stop ${s.code})` : ''}`;
+  const headsign = towardName(c.shape.route_name, c.shape.headsign);
+  const toward = headsign ? ` toward ${headsign}` : '';
+  // A stop right at the door has a straight link on purpose, not for want of a route.
+  const measured = (r: StreetRoute, a: LatLng, b: LatLng) => r.source === 'street' || haversineM(a, b) < P.STREET_MIN_M;
+  return {
+    mode: 'transit',
+    minutes,
+    km: round1(links.to.km + c.rideKm + links.from.km),
+    points_km: rideKm,
+    ...pointsEstimate('transit', rideKm, status),
+    eco_note: ecoNote('transit', c.rideKm),
+    steps: [
+      `Walk about ${distText(links.to.km)} to ${stop(c.board)}.`,
+      `Take route ${c.shape.route_name}${toward}${bus ? ` (next one in about ${bus.minutes} min)` : ''}. Start your transit trip in the app once you are at the stop.`,
+      `Ride about ${distText(c.rideKm)} and get off at ${stop(c.alight)}.`,
+      `Walk about ${distText(links.from.km)} to ${place.safe_name}.`,
+    ],
+    next_bus: bus,
+    path: joinPath(links.to.path, sliceShape(c.shape, c.boardAlongKm, c.boardAlongKm + c.rideKm), links.from.path),
+    source: measured(links.to, origin.at, stopAt(c.board)) && measured(links.from, stopAt(c.alight), place.at) ? 'street' : 'estimate',
+  };
+}
+
+/**
+ * The fastest direct bus. Candidates are compared with estimated walks first; the best
+ * ones then get real walking routes, because a stop that looks close can be a long way
+ * round (an expressway or the river in between).
+ */
+async function bestTransit(origin: Origin, place: Place, status: UserStatus, live: LiveData, now: number, left: () => number): Promise<PlanOption | null> {
+  const rough = transitCandidates(origin.at, place.at)
+    .map((c) => {
+      const links: Links = { to: estimateRoute('walk', origin.at, stopAt(c.board)), from: estimateRoute('walk', stopAt(c.alight), place.at) };
+      return { c, option: transitOption(c, links, origin, place, status, live, now) };
+    })
+    .filter((x): x is { c: TransitCandidate; option: PlanOption } => !!x.option)
+    .sort((a, b) => a.option.minutes - b.option.minutes);
+
+  let best: PlanOption | null = null;
+  for (const { c, option } of rough.slice(0, P.MAX_TRANSIT_REFINED)) {
+    if (best && best.minutes <= option.minutes + P.TRANSIT_REFINE_SLACK_MIN) break; // the next one is no better
+    const [to, from] = await Promise.all([streetRoute('walk', origin.at, stopAt(c.board), left()), streetRoute('walk', stopAt(c.alight), place.at, left())]);
+    const real = transitOption(c, { to, from }, origin, place, status, live, now);
+    if (real && (!best || real.minutes < best.minutes)) best = real;
+  }
+  return best;
+}
+
+/**
+ * All options from origin to the place, fastest first. Never throws. `deadline`: street
+ * routes not ready by then are replaced by estimates.
+ */
+export async function computeOptions(origin: Origin, place: Place, status: UserStatus, live: LiveData, deadline: number, now = Date.now()): Promise<PlanOption[]> {
   const straight = haversineKm(origin.at, place.at);
   const dir = compass(origin.at, place.at);
-  const name = place.safe_name;
+  const until = Math.min(deadline, now + P.STREET_OPTIONS_BUDGET_MS);
+  const left = () => until - Date.now();
+
+  const option = (mode: 'walk' | 'bike', r: StreetRoute): PlanOption => ({
+    mode,
+    minutes: r.minutes,
+    km: round1(r.km),
+    points_km: round1(r.km),
+    ...pointsEstimate(mode, round1(r.km), status),
+    eco_note: ecoNote(mode, r.km),
+    steps: [`${mode === 'walk' ? 'Walk' : 'Ride'} ${dir} about ${distText(r.km)} to ${place.safe_name}.`],
+    next_bus: null,
+    path: r.path,
+    source: r.source,
+  });
+  // The street route can be shorter than the estimate, so only the straight line rules a mode out early.
+  const route = (mode: 'walk' | 'bike', maxKm: number) => (straight <= maxKm ? streetRoute(mode, origin.at, place.at, left()) : null);
+
+  const near = straight < P.WALK_ONLY_BELOW_KM;
+  const [walk, firstBike, transit] = await Promise.all([
+    route('walk', P.WALK_MAX_KM),
+    near ? null : route('bike', P.BIKE_MAX_KM),
+    near
+      ? null
+      : bestTransit(origin, place, status, live, now, left).catch((err) => {
+          console.warn(`[planner] transit option failed: ${(err as Error).message}`);
+          return null;
+        }),
+  ]);
+  // Close as the crow flies, but a long way round on foot: offer the bike too.
+  const bike = near && walk && walk.km >= P.WALK_ONLY_BELOW_KM * 2 ? await route('bike', P.BIKE_MAX_KM) : firstBike;
+
   const options: PlanOption[] = [];
-
-  const walkKm = straight * P.DETOUR.walk;
-  if (walkKm <= P.WALK_MAX_KM) {
-    options.push({
-      mode: 'walk',
-      minutes: Math.max(1, Math.round(minutesAt(walkKm, P.SPEED_KMH.walk))),
-      km: round1(walkKm),
-      points_km: round1(walkKm),
-      ...pointsEstimate('walk', round1(walkKm), status),
-      eco_note: ecoNote('walk', walkKm),
-      steps: [`Walk ${dir} about ${distText(walkKm)} to ${name}.`],
-      next_bus: null,
-    });
-  }
-  if (straight < P.WALK_ONLY_BELOW_KM) return options;
-
-  const bikeKm = straight * P.DETOUR.bike;
-  if (bikeKm <= P.BIKE_MAX_KM) {
-    options.push({
-      mode: 'bike',
-      minutes: Math.max(1, Math.round(minutesAt(bikeKm, P.SPEED_KMH.bike))),
-      km: round1(bikeKm),
-      points_km: round1(bikeKm),
-      ...pointsEstimate('bike', round1(bikeKm), status),
-      eco_note: ecoNote('bike', bikeKm),
-      steps: [`Ride ${dir} about ${distText(bikeKm)} to ${name}.`],
-      next_bus: null,
-    });
-  }
-
-  let transit: PlanOption | null = null;
-  try {
-    for (const c of transitCandidates(origin.at, place.at)) {
-      const walkToMin = minutesAt(c.walkToKm, P.SPEED_KMH.walk);
-      const bus = nextBus(c, walkToMin, live.arrivals, live.vehicles, now);
-      // With working live predictions, a route with no bus in the next hour isn't running now (e.g. night-only routes).
-      if (!bus && live.arrivals.ok) continue;
-      const startRideMin = bus ? Math.max(walkToMin, bus.minutes) : walkToMin + P.DEFAULT_WAIT_MIN;
-      const minutes = Math.max(1, Math.round(startRideMin + minutesAt(c.rideKm, P.SPEED_KMH.bus) + minutesAt(c.walkFromKm, P.SPEED_KMH.walk)));
-      if (transit && minutes >= transit.minutes) continue;
-      const rideKm = round1(c.rideKm);
-      const stop = (s: Stop) => `${s.name}${s.code ? ` (stop ${s.code})` : ''}`;
-      const headsign = towardName(c.shape.route_name, c.shape.headsign);
-      const toward = headsign ? ` toward ${headsign}` : '';
-      transit = {
-        mode: 'transit',
-        minutes,
-        km: round1(c.walkToKm + c.rideKm + c.walkFromKm),
-        points_km: rideKm,
-        ...pointsEstimate('transit', rideKm, status),
-        eco_note: ecoNote('transit', c.rideKm),
-        steps: [
-          `Walk about ${distText(c.walkToKm)} to ${stop(c.board)}.`,
-          `Take route ${c.shape.route_name}${toward}${bus ? ` (next one in about ${bus.minutes} min)` : ''}. Start your transit trip in the app once you are at the stop.`,
-          `Ride about ${distText(c.rideKm)} and get off at ${stop(c.alight)}.`,
-          `Walk about ${distText(c.walkFromKm)} to ${name}.`,
-        ],
-        next_bus: bus,
-      };
-    }
-  } catch (err) {
-    console.warn(`[planner] transit option failed: ${(err as Error).message}`);
-  }
+  if (walk && walk.km <= P.WALK_MAX_KM) options.push(option('walk', walk));
+  if (bike && bike.km <= P.BIKE_MAX_KM) options.push(option('bike', bike));
   if (transit) options.push(transit);
   return options.sort((a, b) => a.minutes - b.minutes);
 }

@@ -7,6 +7,7 @@
 // In memory only: never written to disk, never logged (neither keys nor values).
 // Keyed per user, so one user's plan is never served to another.
 
+import type { LatLng } from '../geo.js';
 import type { PlanMode } from './routes.js';
 import * as P from './config.js';
 import type { Origin, Place } from './places.js';
@@ -27,9 +28,14 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 /** 3 decimals of latitude/longitude is about 100 m (latitude) / 80 m (longitude) here. */
 const r3 = (n: number) => n.toFixed(3);
 
-export function planCacheKey(userId: number, dest: string | { name: string; lat: number; lng: number }, origin: Origin): string {
-  const d = typeof dest === 'string' ? `t:${norm(dest)}` : `p:${norm(dest.name)}@${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
-  return `${userId}|${d}|${origin.kind}|${r3(origin.at[0])},${r3(origin.at[1])}`;
+/**
+ * `savedAt`: where the user's own saved place of that name is now, so moving "home"
+ * never brings back a plan to the old address. The start's name is part of the key
+ * because the cached summary says it out loud.
+ */
+export function planCacheKey(userId: number, dest: string | { name: string; lat: number; lng: number }, origin: Origin, savedAt: LatLng | null = null): string {
+  const d = savedAt ? `s:${savedAt[0].toFixed(5)},${savedAt[1].toFixed(5)}` : typeof dest === 'string' ? `t:${norm(dest)}` : `p:${norm(dest.name)}@${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
+  return `${userId}|${d}|${origin.kind}:${norm(origin.name)}|${r3(origin.at[0])},${r3(origin.at[1])}`;
 }
 
 export function getCachedPlan(key: string): CachedPlan | null {
