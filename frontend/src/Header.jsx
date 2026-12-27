@@ -4,7 +4,7 @@ import {stepLogoMotion} from './logoMotion';
 // Split the original artwork so the same mark travels out of the home wordmark.
 const markOutline='M165 0H407V122H155V94H165Z';
 const dots='M226.5 99a8 8 0 1 0-16 0a8 8 0 1 0 16 0 M277 99a8 8 0 1 0-16 0a8 8 0 1 0 16 0';
-export default function Header({tab,eco,points,navigate}){
+export default function Header({tab,eco,points,navigate,guest=false}){
  const home=tab==='Home',header=useRef(null),mark=useRef(null),letters=useRef(null),ripple=useRef(null),wave=useRef(null),bounce=useRef(null),[width,setWidth]=useState(390);
  const motion=useRef({position:home?0:1,velocity:0,phase:0,amplitude:0,pulse:{position:0,velocity:0}});
  const previousTab=useRef(tab);
@@ -57,5 +57,5 @@ export default function Header({tab,eco,points,navigate}){
    <g className="brand-dots"><image href="/mockup-logo.png" width="530" height="122" clipPath="url(#brand-dot-one)"/><image href="/mockup-logo.png" width="530" height="122" clipPath="url(#brand-dot-two)"/></g></g></g>
   </svg>
  </a>
- <div className="header-context">{!home&&<h1 key={tab}>{tab==='Explore'?'Map':tab==='Rewards'?'Shop':tab}</h1>}<div className="header-metrics"><button aria-label={`Eco score ${eco} out of 100`} onClick={()=>navigate('Wallet')}><span>{eco??'—'}</span> eco</button><button aria-label={`${points} points. Open wallet`} onClick={()=>navigate('Wallet')}><span>{points??'—'}</span> pts</button></div></div></header>
+ <div className="header-context">{!home&&<h1 key={tab}>{tab==='Explore'?'Map':tab==='Rewards'?'Shop':tab}</h1>}<div className="header-metrics"><button aria-label={eco===undefined?'Eco score loading':`Eco score ${eco} out of 100. Open wallet`} onClick={()=>navigate('Wallet')}><span>{eco??'—'}</span> eco</button><button aria-label={points===undefined?'Points loading':`${points} points. Open wallet`} onClick={()=>navigate('Wallet')}><span>{points?.toLocaleString()??'—'}</span> pts</button></div></div>{guest&&<button className="demo-badge" aria-label="Demo account. Open account settings" onClick={()=>navigate('Wallet')}>Demo</button>}</header>
 }

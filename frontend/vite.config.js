@@ -2,8 +2,8 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 const backend=process.env.COMMUTR_BACKEND_URL||'http://localhost:8787';
 export default defineConfig({
-  server:{watch:{ignored:[/\/video-demo\//]},proxy:{'/api':backend,'/health':backend,'/routing':{target:'https://valhalla1.openstreetmap.de',changeOrigin:true,rewrite:p=>p.replace(/^\/routing/,''),headers:{'X-Client-Id':'commutr-local-development'}}}},
-  preview:{proxy:{'/api':backend,'/health':backend,'/routing':{target:'https://valhalla1.openstreetmap.de',changeOrigin:true,rewrite:p=>p.replace(/^\/routing/,''),headers:{'X-Client-Id':'commutr-local-development'}}}},
+  server:{watch:{ignored:[/\/video-demo\//]},proxy:{'/api':backend,'/health':backend}},
+  preview:{proxy:{'/api':backend,'/health':backend}},
   plugins: [VitePWA({
     registerType: 'autoUpdate',
     injectRegister: false,
@@ -25,9 +25,11 @@ export default defineConfig({
       clientsClaim: true,
       globPatterns: ['**/*.{js,css,png,svg,woff2}'],
       maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+      cleanupOutdatedCaches: true,
+      // Nothing under /api is ever cached: points and sessions always come from the server.
       navigateFallback: null,
       runtimeCaching: [
-        {urlPattern: ({request})=>request.mode==='navigate',handler:'NetworkFirst',options:{cacheName:'commutr-pages',networkTimeoutSeconds:3,cacheableResponse:{statuses:[200]}}},
+        {urlPattern: ({request,url})=>request.mode==='navigate'&&!/^\/(api|routing|health)(\/|$)/.test(url.pathname),handler:'NetworkFirst',options:{cacheName:'commutr-pages-v2',networkTimeoutSeconds:3,cacheableResponse:{statuses:[200]}}},
         {urlPattern: /^https:\/\/fonts\.googleapis\.com\//, handler: 'StaleWhileRevalidate', options: {cacheName:'google-font-styles'}},
         {urlPattern: /^https:\/\/fonts\.gstatic\.com\//, handler: 'CacheFirst', options: {cacheName:'google-font-files', expiration:{maxEntries:12,maxAgeSeconds:31536000},cacheableResponse:{statuses:[0,200]}}}
       ]
