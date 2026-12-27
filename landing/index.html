@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Commutr: get rewarded for leaving the car at home</title>
+<meta name="description" content="Commutr is a web app for Kitchener-Waterloo that turns walking, cycling and transit trips into points. See how it scores a trip, catches cheating and tracks live GRT buses.">
+<meta name="theme-color" content="#06120c">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="preload" as="image" href="/screens/home.webp">
+<script>if(!matchMedia('(prefers-reduced-motion: reduce)').matches)document.documentElement.classList.add('motion')</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<canvas id="city" aria-hidden="true"></canvas>
+<div class="shade" aria-hidden="true"></div>
+
+<header class="nav">
+  <a class="brand" href="#top" aria-label="Commutr, back to top"><img src="/logo-light.webp" width="720" height="236" alt="Commutr"></a>
+  <nav aria-label="Page sections">
+    <a href="#tour">Tour</a><a href="#points">Points</a><a href="#fair">Fair play</a><a href="#live">Live buses</a><a href="#gemini">Planner</a><a href="#muta">Muta</a><a href="#rewards">Rewards</a><a href="#build">Build</a>
+  </nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Page sections, menu"><a href="#tour">Tour</a><a href="#points">Points</a><a href="#fair">Fair play</a><a href="#live">Live buses</a><a href="#gemini">Planner</a><a href="#muta">Muta</a><a href="#rewards">Rewards</a><a href="#build">Build</a><a href="https://github.com/kostslava/commutr">GitHub</a></nav></details>
+  <a class="btn small" data-launch href="https://commutr-psi.vercel.app">Open the app</a>
+  <span class="progress" aria-hidden="true"></span>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top" data-scene="hero">
+  <div class="stage">
+    <div class="hero-copy">
+      <h1>Get rewarded for leaving the car at home.</h1>
+      <p class="lede">Commutr is a web app for Kitchener-Waterloo. Walk, ride or take transit, and it turns the trip into points.</p>
+      <div class="actions">
+        <a class="btn" data-launch href="https://commutr-psi.vercel.app">Open the app</a>
+        <a class="btn ghost" href="https://github.com/kostslava/commutr">See the code</a>
+      </div>
+      <p class="award">2nd place at CommuniHacks, November 2026</p>
+    </div>
+    <div class="hero-phone" aria-hidden="false">
+      <div class="phone"><img src="/screens/home.webp" width="780" height="1688" alt="Commutr home screen: an eco score of 98, 3,200 points, a place search and two demo rewards"></div>
+    </div>
+    <p class="map-note">The lights are the real network: <b data-stops>2,364</b> GRT stops, <b data-routes>54</b> bus and rail routes.</p>
+  </div>
+</section>
+
+<section class="tour" id="tour" data-scene="tour">
+  <div class="stage">
+    <div class="tour-head">
+      <h2>Take a look inside.</h2>
+      <p>These are screens from the live app, captured on its demo account.</p>
+    </div>
+    <div class="ring-wrap"><ul class="ring">
+      <li data-name="Home" data-line="Your eco score, your points and somewhere to go."><div class="phone"><img src="/screens/home.webp" width="780" height="1688" alt="Home screen with eco score, points and demo rewards"></div></li>
+      <li data-name="Map" data-line="Search a place and compare biking, walking and transit."><div class="phone"><img src="/screens/bike.webp" width="780" height="1688" loading="lazy" alt="Map screen with a 3.9 km bike route to Waterloo Public Library, 16 minutes, 23 estimated points"></div></li>
+      <li data-name="Transit" data-line="Real GRT vehicles, where they are right now."><div class="phone"><img src="/screens/buses.webp" width="780" height="1688" loading="lazy" alt="Map screen in transit mode showing 62 GRT vehicles around Kitchener"></div></li>
+      <li data-name="Muta" data-line="A guide you can type to or talk to."><div class="phone"><img src="/screens/chat.webp" width="780" height="1688" loading="lazy" alt="Muta answering the question: what can I get with my points?"></div></li>
+      <li data-name="Shop" data-line="Demo rewards, priced in points."><div class="phone"><img src="/screens/shop.webp" width="780" height="1688" loading="lazy" alt="Shop screen listing demo rewards and their prices in points"></div></li>
+      <li data-name="Community" data-line="Walk clubs with a shared weekly step goal."><div class="phone"><img src="/screens/community.webp" width="780" height="1688" loading="lazy" alt="Community screen for the UW Walkers demo club"></div></li>
+    </ul></div>
+    <div class="ring-caption" aria-hidden="true"><strong></strong><span></span></div>
+  </div>
+</section>
+
+<section class="points" id="points" data-scene="trip">
+  <div class="stage">
+    <div class="points-copy">
+      <h2>How a trip becomes points</h2>
+      <ol class="steps">
+        <li><h3>Pick how you’re going</h3><p>Choose a mode, then start. The app records GPS while it’s open on your screen.</p></li>
+        <li><h3>Move</h3><p>Fixes upload as you go. Any with worse than 50 m accuracy are dropped, and shuffles under 10 m count as jitter.</p></li>
+        <li><h3>Finish, and the server decides</h3><p>Your phone never sets the score. The backend measures the distance it can verify and works out its confidence in the trip.</p></li>
+        <li><h3>Points land in your wallet</h3><p>Up to 200 a day. The day turns over at midnight, Toronto time.</p></li>
+      </ol>
+    </div>
+    <div class="formula" role="img" aria-label="3.4 verified kilometres times 10 points per kilometre walked, times confidence 1.0, times trust 1.0, equals 34 points">
+      <span><b data-f="km">3.4</b><small>verified km</small></span><i>×</i>
+      <span><b>10</b><small>walking rate</small></span><i>×</i>
+      <span><b>1.0</b><small>confidence</small></span><i>×</i>
+      <span><b>1.0</b><small>trust</small></span><i>=</i>
+      <span class="sum"><b data-f="pts">34</b><small>points</small></span>
+    </div>
+    <p class="map-note">Downtown Kitchener to Waterloo Public Library, on the walking route the app draws. An example trip with clean GPS.</p>
+  </div>
+</section>
+
+<section class="calc" data-scene="rest" aria-labelledby="calc-h">
+  <div class="calc-in">
+    <div>
+      <h2 id="calc-h">What’s your trip worth?</h2>
+      <p>Same rates as the live backend, with full confidence and full trust.</p>
+      <fieldset class="modes"><legend class="vh">Travel mode</legend>
+        <label><input type="radio" name="mode" value="walk" checked><span>Walk</span></label>
+        <label><input type="radio" name="mode" value="bike"><span>Bike</span></label>
+        <label><input type="radio" name="mode" value="scooter"><span>Scooter</span></label>
+        <label><input type="radio" name="mode" value="transit"><span>Transit</span></label>
+        <label><input type="radio" name="mode" value="car"><span>Car</span></label>
+      </fieldset>
+      <label class="slider"><span>Distance <output id="km-out">4.0 km</output></span><input id="km" type="range" min="0.5" max="25" step="0.5" value="4"></label>
+    </div>
+    <div class="calc-out" aria-live="polite"><strong id="calc-pts">40</strong><span>points</span><p id="calc-note"></p></div>
+  </div>
+</section>
+
+<section class="fair" id="fair" data-scene="rest" aria-labelledby="fair-h">
+  <div class="fair-head">
+    <h2 id="fair-h">Go on, try to cheat it.</h2>
+    <p>Pick a trick. Each one feeds a made-up GPS track into the same scoring code the backend runs, right here in your browser. Every track claims to be a walk.</p>
+  </div>
+  <div class="lab">
+    <div class="tricks" role="group" aria-label="GPS tracks to test">
+      <button data-trick="honest" aria-pressed="true">Actually walk it</button>
+      <button data-trick="drive" aria-pressed="false">Drive, call it a walk</button>
+      <button data-trick="teleport" aria-pressed="false">Skip 2 km in 20 seconds</button>
+      <button data-trick="fake" aria-pressed="false">Script a perfect track</button>
+      <button data-trick="signal" aria-pressed="false">Send only four GPS fixes</button>
+    </div>
+    <div class="track"><canvas id="track" role="img" aria-label="GPS fixes along the route"></canvas><p id="track-note"></p></div>
+    <div class="verdict" aria-live="polite">
+      <div class="conf"><span>Confidence</span><strong id="v-conf">1.0</strong><div class="bar"><i id="v-bar"></i></div></div>
+      <ul id="v-flags"></ul>
+      <p class="earn"><strong id="v-pts">41</strong> points</p>
+      <p id="v-note"></p>
+    </div>
+  </div>
+  <details class="rules">
+    <summary>All nine checks and what they cost</summary>
+    <div class="rules-scroll"><table>
+      <thead><tr><th>Check</th><th>What trips it</th><th>Confidence</th></tr></thead>
+      <tbody id="rules"></tbody>
+    </table></div>
+    <p>Confidence starts at 1.0. Below 0.3 a trip earns nothing and your trust multiplier drops by 0.15, never lower than 0.4. Clean trips earn it back 0.02 at a time. A gap in GPS on its own never counts against you, because phones pause it in the background.</p>
+  </details>
+</section>
+
+<section class="live" id="live" data-scene="live">
+  <div class="stage">
+    <div class="live-copy">
+      <h2>Every beam is a real bus or train.</h2>
+      <p>The backend reads Grand River Transit’s open realtime feeds, for buses and for the ION light rail, and hands the app plain positions.</p>
+      <p>In the app’s transit view, the map refreshes every 30 seconds. Transit trips are also checked against real stops: start and end within 200 m of one, or lose confidence.</p>
+      <p class="fine">If a feed goes down, the backend switches to placeholder buses and marks the data as fake. For six suggested destinations, the app shows a transit option labelled “Demo transit · illustrative timing”.</p>
+    </div>
+    <div class="board">
+      <p class="board-top"><strong id="bus-n">62</strong><span>vehicles<br><em id="bus-state">recorded</em></span></p>
+      <ul id="bus-list"></ul>
+      <p class="key"><i class="k-bus"></i>Bus <i class="k-ion"></i>ION light rail</p>
+    </div>
+  </div>
+</section>
+
+<section class="gemini" id="gemini" data-scene="rest2" aria-labelledby="gem-h">
+  <div class="gem-head">
+    <h2 id="gem-h">Gemini picks the route. Our code does the maths.</h2>
+    <p>Gemini is good at choosing and explaining. The minutes, distances and points you see always come from the backend.</p>
+  </div>
+  <div class="gem-flow">
+    <ol class="chain">
+      <li><h3>Work out the options first</h3><p>The backend finds the place and computes minutes, distance and points for each mode it can offer. That result is also the fallback.</p></li>
+      <li><h3>Let Gemini look things up</h3><p>It can call four tools:</p><ul class="tools"><li>find_destination</li><li>get_route_options</li><li>get_live_buses_near</li><li>get_points_estimate</li></ul></li>
+      <li><h3>Ask for one structured answer</h3><p>A recommendation, an order for the modes, a short eco note for each, and a sentence or two to read aloud.</p></li>
+      <li><h3>Check every number</h3><p>If the summary contains a figure that isn’t in the tool results, it’s thrown out and the computed one is used.</p></li>
+      <li><h3>Never leave you waiting</h3><p>The Map screen gets an answer within an 8-second budget. If Gemini is slow or down, you get the computed plan.</p></li>
+    </ol>
+    <figure class="answer">
+      <blockquote id="plan-say"></blockquote>
+      <ul id="plan-opts"></ul>
+      <figcaption>A real reply from the live planner, 26 December 2026: demo home to Waterloo Public Library. Next train time and minutes were live that evening.</figcaption>
+    </figure>
+  </div>
+  <div class="chat-row">
+    <div class="phone tilt"><img src="/screens/chat.webp" width="780" height="1688" loading="lazy" alt="Muta chat: asked what can I get with my points, it lists demo rewards the account can afford"></div>
+    <div class="chat-copy">
+      <h2>Or just type to it.</h2>
+      <p>Muta, the app’s mascot, reads your real points, eco score, streak, clubs and rewards before it answers. Ask it for directions and it plans the trip onto your map.</p>
+      <p>It can also find places around town, start or finish a trip and redeem a reward. Gemini only asks for those actions. The backend checks the request, then the app runs it.</p>
+      <p>The Community tab has a help chat as well. It answers common questions from 88 written FAQ entries, with no AI call at all, and saves Gemini for questions about you.</p>
+      <p>Four demo routes also have a safety rating, made once by Gemini from Mapillary street photos and scored on lighting, sidewalks, traffic and crossings.</p>
+    </div>
+  </div>
+</section>
+
+<section class="muta" id="muta" data-scene="voice">
+  <div class="stage">
+    <div class="muta-copy">
+      <h2>Say it out loud.</h2>
+      <p>Tap “Let’s talk” and Muta becomes a live ElevenLabs voice agent with ten tools that run inside the app. It can plan a trip, start recording, open your clubs or spend your points.</p>
+      <p>Spending points or ending a trip needs a spoken yes first. The app enforces that itself, so the voice agent can’t skip it.</p>
+    </div>
+    <div class="muta-face" role="img" aria-label="Muta, Commutr’s round green mascot"><i data-m="idle" class="on"></i><i data-m="listening"></i><i data-m="talking"></i></div>
+    <div class="talk">
+      <ol>
+        <li class="you">Redeem the five dollar coffee card.</li>
+        <li class="it">$5 Maple Loop Coffee card at Maple Loop Coffee costs 500 points. Should I redeem it?</li>
+        <li class="you">Yes.</li>
+        <li class="it">Done. The code is in your wallet.</li>
+      </ol>
+      <p class="fine">Example conversation. The confirmation question is the app’s own wording, and Maple Loop Coffee is a made-up shop.</p>
+    </div>
+  </div>
+</section>
+
+<section class="rewards" id="rewards" data-scene="rest3" aria-labelledby="rew-h">
+  <div class="rew-head">
+    <h2 id="rew-h">Points alone won’t open every door.</h2>
+    <p>Each reward also asks for an eco score. Car trips lower yours, and green trips of 1 km or more bring it back a point at a time, up to three a day. Drag the score and see what unlocks.</p>
+    <label class="slider"><span>Eco score <output id="eco-out">82</output></span><input id="eco" type="range" min="50" max="100" value="82"></label>
+    <p class="demo-flag">Every shop and reward here is invented for the demo. Commutr has no business partners.</p>
+  </div>
+  <ul class="tickets" id="tickets"></ul>
+</section>
+
+<section class="habit" data-scene="rest3" aria-label="Streaks and walk clubs">
+  <div class="streak">
+    <h2>Keep it going</h2>
+    <p>One green trip of at least 0.5 km counts for the day. Miss a full day and the streak starts over, but your longest run is kept.</p>
+    <ol class="days" aria-hidden="true"><li>M</li><li>T</li><li>W</li><li>T</li><li>F</li><li>S</li><li>S</li></ol>
+    <p class="fine">Ask Muta for your current streak. The app doesn’t have a streak screen yet.</p>
+  </div>
+  <div class="club">
+    <div class="phone"><img src="/screens/community.webp" width="780" height="1688" loading="lazy" alt="UW Walkers demo club in the Community tab"></div>
+    <div>
+      <h2>Walk as a club</h2>
+      <p>Clubs share one weekly step goal, reset every Monday. Each verified kilometre you walk adds 1,300 steps.</p>
+      <p>The UW Walkers demo club aims for 150,000 steps. That’s about 115 km on foot, together.</p>
+    </div>
+  </div>
+</section>
+
+<section class="build" id="build" data-scene="rest4" aria-labelledby="build-h">
+  <div class="build-head">
+    <h2 id="build-h">How it’s built</h2>
+    <p>Follow a request through the system.</p>
+  </div>
+  <div class="flow">
+    <div class="flow-tabs" role="tablist" aria-label="Requests">
+      <button role="tab" id="t0" aria-controls="flow-panel" aria-selected="true">Finish a trip</button>
+      <button role="tab" id="t1" aria-controls="flow-panel" aria-selected="false" tabindex="-1">Plan a trip</button>
+      <button role="tab" id="t2" aria-controls="flow-panel" aria-selected="false" tabindex="-1">Show live buses</button>
+      <button role="tab" id="t3" aria-controls="flow-panel" aria-selected="false" tabindex="-1">Talk to Muta</button>
+    </div>
+    <div id="flow-panel" role="tabpanel" aria-labelledby="t0">
+      <div class="graph" aria-hidden="true">
+        <svg viewBox="0 0 1000 440" preserveAspectRatio="none"><g class="wires"></g><g class="lit"></g></svg>
+        <div class="node" data-n="phone" style="--x:12;--y:50"><b>Your phone</b><span>React, Leaflet, PWA</span></div>
+        <div class="node" data-n="api" style="--x:46;--y:50"><b>Backend</b><span>Node, Hono, TypeScript</span></div>
+        <div class="node" data-n="db" style="--x:46;--y:88"><b>SQLite</b><span>Users, trips, rewards</span></div>
+        <div class="node" data-n="grt" style="--x:85;--y:12"><b>GRT feeds</b><span>GTFS and realtime</span></div>
+        <div class="node" data-n="gem" style="--x:85;--y:50"><b>Gemini</b><span>Function calling</span></div>
+        <div class="node" data-n="osm" style="--x:85;--y:88"><b>OpenStreetMap</b><span>Nominatim search</span></div>
+        <div class="node" data-n="el" style="--x:29;--y:12"><b>ElevenLabs</b><span>Voice agent</span></div>
+      </div>
+      <ol class="flow-steps"></ol>
+    </div>
+  </div>
+  <dl class="stack">
+    <div><dt>Frontend</dt><dd>React 18, Vite 6, Leaflet on OpenStreetMap tiles, installable as a PWA, hosted on Vercel</dd></div>
+    <div><dt>Backend</dt><dd>Node 22, TypeScript, Hono and SQLite, hosted on Render</dd></div>
+    <div><dt>Data</dt><dd>GTFS and GTFS-realtime from GRT, place search from Nominatim, street routes from Valhalla</dd></div>
+    <div><dt>Keys</dt><dd>Provider keys stay on the server. For voice, the browser gets a short-lived signed link</dd></div>
+  </dl>
+</section>
+
+<section class="team" id="team" data-scene="logo">
+  <div class="stage">
+    <div class="team-copy">
+      <h2>Two people, one hackathon, second place.</h2>
+      <div class="who">
+        <p><a href="https://github.com/shahmerrkhan">Shahmeer</a><span>Backend: API, scoring, transit, planner and chat</span></p>
+        <p><a href="https://github.com/kostslava">kostslava</a><span>Frontend: interface, map, PWA and Muta’s screens</span></p>
+      </div>
+      <p class="fine">CommuniHacks, November 2026</p>
+    </div>
+  </div>
+</section>
+
+<section class="dawn" id="open">
+  <div class="dawn-copy">
+    <h2>Where we going?</h2>
+    <p>No sign-up. You’ll land in a shared demo account with points to spend. It’s made for phones, and it works on a computer too.</p>
+    <a class="btn ink" data-launch href="https://commutr-psi.vercel.app">Open Commutr</a>
+    <p class="fine">The first load can take a few seconds while the server wakes up.</p>
+  </div>
+  <a class="dawn-phone" data-launch data-phone href="https://commutr-psi.vercel.app" aria-label="Open Commutr"><span class="phone"><img src="/screens/home.webp" width="780" height="1688" loading="lazy" alt=""></span></a>
+  <footer>
+    <img src="/logo.webp" width="720" height="236" alt="Commutr">
+    <nav aria-label="Footer"><a href="https://commutr-psi.vercel.app">Live app</a><a href="https://github.com/kostslava/commutr">GitHub</a><a href="https://github.com/kostslava/commutr/blob/main/docs/api.md">API docs</a><a href="#top">Back to top</a></nav>
+    <p>Transit data: Grand River Transit, <a href="https://rowopendata-rmw.opendata.arcgis.com/">Region of Waterloo Open Data</a>. Maps, routes and search: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Safety photos: Mapillary contributors, CC BY-SA 4.0. Shops, rewards, users and clubs are demo data. Commutr isn’t affiliated with GRT or any government.</p>
+  </footer>
+</section>
+</main>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
