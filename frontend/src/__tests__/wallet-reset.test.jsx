@@ -29,5 +29,5 @@ it('signs a real user out in one tap, has no reset, and reports a failed sign ou
 it('shows useful empty states for a brand new account',()=>{
  const navigate=vi.fn();render(<Wallet {...props} me={{points:0,eco_score:100,saved_locations:[]}} redemptions={[]} account={user} onSignOut={vi.fn()} refresh={vi.fn()} navigate={navigate}/>);
  fireEvent.click(screen.getByRole('button',{name:'Plan a trip'}));expect(navigate).toHaveBeenCalledWith('Explore');
- expect(screen.getByText(/Set a home/)).toBeTruthy();
+ expect(screen.getByText(/Set a home/)).toBeTruthy();expect(screen.getByText('Finish a trip to unlock perks')).toBeTruthy();expect(document.body.textContent).not.toContain('GO Transit');
 });

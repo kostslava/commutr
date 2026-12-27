@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Keyboard,Mic,MicOff,PhoneOff,ArrowUp,X} from 'lucide-react';
 import Mascot from './Mascot';
+import useDialog from './useDialog';
 import {createVoiceActionGate} from './voiceActions';
 import {api} from './api';
 import {voiceResultAction} from './companionActions';
@@ -16,19 +17,19 @@ function deadline(promise,ms,message){let timer;return Promise.race([promise,new
 
 export default function Companion({execute,context}){
  const[open,setOpen]=useState(false),[view,setView]=useState('choose'),[messages,setMessages]=useState([]),[input,setInput]=useState(''),[thinking,setThinking]=useState(false),[status,setStatus]=useState('disconnected'),[phase,setPhase]=useState('idle'),[muted,setMuted]=useState(false),[error,setError]=useState('');
- const session=useRef(null),generation=useRef(0),starting=useRef(false),request=useRef(null),mounted=useRef(true),launcher=useRef(),panel=useRef(),textInput=useRef(),scroll=useRef(),latest=useRef({execute,context}),seen=useRef(new Set());
+ const session=useRef(null),generation=useRef(0),starting=useRef(false),request=useRef(null),mounted=useRef(true),launcher=useRef(),textInput=useRef(),scroll=useRef(),latest=useRef({execute,context}),seen=useRef(new Set());
  latest.current={execute,context};
  const live=status==='connected'||status==='connecting',state=thinking?'thinking':live?phase:'idle';
  useEffect(()=>{document.documentElement.dataset.mutaCall=live?'active':'';if(!live)window.top.dispatchEvent(new Event('commutr:idle'));return()=>{delete document.documentElement.dataset.mutaCall}},[live]);
  const append=(role,text,extra={})=>setMessages(m=>[...m,{id:crypto.randomUUID(),role,text,...extra}].slice(-12));
  function resetText(){request.current?.abort();generation.current++;setMessages([]);setInput('');setError('');setThinking(false)}
  function hide(){setOpen(false);if(!live){resetText();setView('choose')}setTimeout(()=>launcher.current?.focus(),0)}
+ const panel=useDialog(open,hide);
  function reveal(){if(!live){resetText();setView('choose')}setOpen(true)}
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++;request.current?.abort();session.current?.endSession();session.current=null}},[]);
- useEffect(()=>{if(open){if(view==='text')textInput.current?.focus();else panel.current?.focus()}},[open,view]);
+ useEffect(()=>{if(open&&view==='text')textInput.current?.focus()},[open,view]);
  useEffect(()=>{scroll.current?.scrollIntoView?.({block:'nearest',behavior:'smooth'})},[messages,thinking,open]);
  useEffect(()=>{if(status==='connected')session.current?.sendContextualUpdate(`Current Commutr screen: ${context.page}. Active trip: ${context.activeTrip||'none'}.`);},[context.page,context.activeTrip,status]);
- useEffect(()=>{if(!open)return;function key(e){if(e.key==='Escape'){hide()}}document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key)},[open,live]);
  async function act(action){try{const result=await latest.current.execute(action);if(result?.ok&&['plan_trip','navigate'].includes(action.type))setOpen(false);return result}catch(e){return toolFailure(e)}}
  async function send(text=input){text=text.trim();if(!text||thinking||live)return;const turn=generation.current;setInput('');setError('');append('user',text);setThinking(true);request.current=new AbortController();
  try{const history=messages.slice(-6).map(m=>({role:m.role==='user'?'user':'agent',text:m.role==='action'?'Commutr app result: '+m.text:m.text}));const result=await api('/companion/chat',{message:text,history,context:latest.current.context},{signal:request.current.signal});if(!mounted.current||turn!==generation.current)return;append('agent',result.reply,{source:result.source});for(const action of (result.actions||[]).slice(0,3)){const outcome=await act(action);if(turn===generation.current&&outcome?.summary)append('action',outcome.summary)}}catch(e){if(turn===generation.current&&e.name!=='AbortError')setError(e.message||'Couldn’t send. Try again.')}finally{if(mounted.current&&turn===generation.current)setThinking(false)}}
@@ -57,7 +58,7 @@ export default function Companion({execute,context}){
  {!open&&<button ref={launcher} className={`companion-peek ${live?'on-call':''}`} aria-label={live?'Reopen Muta call':'Open Muta'} aria-expanded={false} onClick={reveal}><span className="peek-character"><Mascot state={state}/></span>{live&&<span className="call-dot"/>}</button>}
  {open&&<>
  <div className="companion-backdrop" aria-hidden="true" onClick={hide}/>
- <section ref={panel} tabIndex={-1} className={`companion-panel companion-${view}`} role="dialog" aria-label="Muta">
+ <section ref={panel} tabIndex={-1} className={`companion-panel companion-${view}`} role="dialog" aria-modal="true" aria-label="Muta">
  <button className="companion-close" aria-label={live?'Minimize call':'Close Muta'} onClick={hide}><X size={21}/></button>
  <div className="companion-stage"><Mascot state={state}/></div><div className="muta-wordmark" role="img" aria-label="Muta"><svg viewBox="155 0 252 122" aria-hidden="true"><defs><clipPath id="muta-mark-crop"><path d="M165 0H407V122H155V87H165Z"/></clipPath></defs><image href="/mockup-logo.png" width="530" height="122" clipPath="url(#muta-mark-crop)"/></svg><span aria-hidden="true">ta</span></div>
  {view==='choose'?<div className="companion-choices"><button onClick={()=>{setMessages([]);setError('');setView('text')}}><Keyboard size={20}/>Let’s type</button><button onClick={startVoice}><Mic size={20}/>Let’s talk</button></div>:<>

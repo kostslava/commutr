@@ -10,7 +10,7 @@ vi.mock('leaflet',()=>{
  const map=()=>{const m={createPane:()=>({style:{}}),getZoom:()=>14,getSize:()=>({x:360,y:600}),project:()=>({add:()=>({})}),unproject:()=>({})};for(const name of ['setView','remove','invalidateSize','fitBounds','on','zoomIn','zoomOut'])m[name]=()=>m;return m};
  return {default:{map,tileLayer:layer,layerGroup:layer,circleMarker:layer,circle:layer,marker:layer,polyline:vi.fn(layer),latLngBounds:()=>({}),divIcon:()=>({})}};
 });
-const line=n=>[[43.4507,-80.4923],[43.4507+n/1000,-80.49]];
+const line=n=>[[43.4507,-80.4923],[43.4507+n/1000,-80.486]];
 const option=(mode,n=1,extra={})=>({mode,minutes:9,km:.8,points_estimate:8,steps:['Head north.'],path:line(n),source:'street',...extra});
 const home={kind:'home',label:'Home',lat:43.450696,lng:-80.492268};
 let geo,plans;
@@ -57,6 +57,26 @@ it('ignores a slow plan for a place that is no longer selected',async()=>{
 it('draws the path of the chosen mode, and asks for a street route when the plan has none',async()=>{
  plans=async()=>({options:[option('walk')]});render(<Screen/>);await pick();L.polyline.mockClear();await act(async()=>{fireEvent.click(screen.getByRole('button',{name:/^Bike/}))});
  expect(api).toHaveBeenCalledWith('/route',expect.objectContaining({mode:'bike'}));expect(drawn()).toContainEqual(line(5));expect(drawn()).not.toContainEqual(line(1));expect(screen.getByText('4 min · 900 m')).toBeTruthy();
+});
+it('never asks for a photo or a Start that cannot work: blocked users get a downtown preview',async()=>{
+ geo.getCurrentPosition.mockImplementation((_,no)=>no({code:1}));const start=vi.fn();render(<Screen tracker={{start}}/>);await pick();
+ expect(screen.getAllByRole('alert')).toHaveLength(1);expect(screen.queryByRole('button',{name:'Start trip'})).toBeNull();
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Preview from downtown Kitchener'}))});
+ expect(planBodies()[0]).toMatchObject({origin_lat:43.450696,origin_lng:-80.492268});expect(screen.getByText('From downtown Kitchener')).toBeTruthy();expect(screen.getByText(/Preview only/)).toBeTruthy();expect(screen.queryByRole('button',{name:'Start trip'})).toBeNull();expect(screen.queryByRole('alert')).toBeNull();
+});
+it('labels points as an upper bound when the route is only an estimate',async()=>{plans=async()=>({options:[option('walk',1,{source:'estimate'})]});render(<Screen/>);await pick();expect(screen.getByText('up to')).toBeTruthy()});
+it('searches KW for exactly what was typed and shows a short name with its street',async()=>{
+ vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>[{name:'W Print',lat:'43.47',lon:'-80.54',address:{house_number:'200',road:'University Avenue West',city:'Waterloo'}},{name:'Bus stop',type:'bus_stop',lat:'43.47',lon:'-80.54',address:{house_number:'200',road:'University Avenue West',city:'Waterloo'}}]})));
+ render(<Screen/>);const box=screen.getByLabelText('Where to?');fireEvent.focus(box);fireEvent.change(box,{target:{value:'200 University Ave W'}});await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Search KW for “200 University Ave W”'}))});
+ expect(new URL(fetch.mock.calls[0][0]).searchParams.get('q')).toBe('200 University Ave W');expect(screen.getAllByText('200 University Avenue West')).toHaveLength(1);
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:/200 University Avenue West/}))});expect(box.value).toBe('200 University Avenue West');expect(document.activeElement).toBe(screen.getByRole('group',{name:'Trip plan'}));
+ fireEvent.click(box);expect(screen.getByRole('button',{name:'University of Waterloo'})).toBeTruthy();fireEvent.click(screen.getByRole('button',{name:'Clear'}));expect(box.value).toBe('');
+});
+it('does not end the trip on the second tap of a double tap, but Finish works right after',async()=>{
+ const finish=vi.fn(),start=vi.fn(async()=>true),trip={id:4,mode:'walk',status:'active'};const {rerender}=render(<Screen tracker={{start,finish}}/>);await pick();
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Start trip'}))});rerender(<Screen tracker={{start,finish,trip,recording:true}}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Finish trip'}));expect(finish).not.toHaveBeenCalled();
+ const now=Date.now();vi.spyOn(Date,'now').mockReturnValue(now+1500);fireEvent.click(screen.getByRole('button',{name:'Finish trip'}));expect(finish).toHaveBeenCalledTimes(1);Date.now.mockRestore();
 });
 it('keeps start available when there is no direct bus',async()=>{render(<Screen mode="Transit"/>);await pick();expect(screen.getByText('No direct bus from here')).toBeTruthy();expect(screen.getByRole('button',{name:'Start trip'}).disabled).toBe(false)});
 it('draws the live remaining path during a trip and offers Resume when paused',async()=>{

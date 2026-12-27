@@ -5,8 +5,8 @@ export const playbackMs=20000,maxSimulatedSec=7200;
 const stepSec=5,kmh={walk:5,bike:15};
 function seeded(seed){let a=(Number(seed)||1)>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 
-/** Rough length of the simulated trip, enough to hide the button on very long routes. */
-export const canSimulate=(path,mode)=>Boolean(kmh[mode])&&path?.length>1&&pathLengthM(path)>=40&&pathLengthM(path)/(kmh[mode]/3.6)<maxSimulatedSec*.85;
+/** Rough length of the simulated trip, enough to hide the button on very short or long routes. */
+export const canSimulate=(path,mode)=>Boolean(kmh[mode])&&path?.length>1&&pathLengthM(path)>=300&&pathLengthM(path)/(kmh[mode]/3.6)<maxSimulatedSec*.85;
 
 /** Points as {lat,lng,accuracy,t}, t in seconds from the start. Same seed, same walk. */
 export function simulatePoints(path,mode,seed=1){

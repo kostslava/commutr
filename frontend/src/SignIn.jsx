@@ -19,6 +19,7 @@ function loadGoogle(){
  });
  return googleScript;
 }
+export const hasGoogle=config=>Boolean(config?.google_client_id||config?.fake_google);
 export function signInError(e){
  if(e.status===429){
   const wait=e.data?.retry_after_sec??e.data?.error?.retry_after_sec;
@@ -29,8 +30,10 @@ export function signInError(e){
  return e.message||'Couldn’t sign in. Try again.';
 }
 
-export default function SignIn({session,upgrade=false,onBack}){
- const [config,setConfig]=useState(null),[configFailed,setConfigFailed]=useState(false),[attempt,setAttempt]=useState(0);
+export default function SignIn({session,upgrade=false,accountsDown=false,onBack}){
+ // Inside the desktop frame the page beside it already has the headline.
+ const framed=window.top!==window&&!upgrade;
+ const [config,setConfig]=useState(null),[attempt,setAttempt]=useState(0);
  const [busy,setBusy]=useState(null),[error,setError]=useState(''),[google,setGoogle]=useState('loading'),[name,setName]=useState('');
  const working=useRef(false),googleButton=useRef(null),title=useRef(null),mounted=useRef(true);
  useEffect(()=>{mounted.current=true;title.current?.focus({preventScroll:true});return()=>{mounted.current=false}},[]);
@@ -41,18 +44,19 @@ export default function SignIn({session,upgrade=false,onBack}){
   catch(e){if(mounted.current){setError(signInError(e));if(kind==='google')setAttempt(n=>n+1)/* a used or expired nonce needs a new one */}}
   finally{working.current=false;if(mounted.current)setBusy(null)}
  }
+ const {setGoogle:setGoogleKnown}=session;
  const latest=useRef();latest.current=credential=>run('google',()=>session.signInWithGoogle(credential));
  useEffect(()=>{
   // One request per attempt: each reply replaces the nonce cookie, so two at once break sign-in.
-  let live=true;const asked=Date.now();setConfigFailed(false);
-  api('/auth/config').then(value=>{if(live)setConfig(value)},()=>{if(live)setConfigFailed(true)});
+  let live=true;const asked=Date.now();
+  api('/auth/config').then(value=>{if(live){setConfig(value);setGoogleKnown(hasGoogle(value))}},()=>{/* the demo still works */});
   // The nonce expires. If this screen has been open that long, get a new one.
   const renew=()=>{if(live&&!working.current&&Date.now()-asked>nonceLife){live=false;setAttempt(n=>n+1)}};
   const timer=setInterval(renew,60000);document.addEventListener('visibilitychange',renew);
   return()=>{live=false;clearInterval(timer);document.removeEventListener('visibilitychange',renew)};
  },[attempt]);
  useEffect(()=>{
-  if(!config?.google_client_id)return;
+  if(!config?.google_client_id||config.accounts_ready===false)return;
   let live=true;setGoogle('loading');
   loadGoogle().then(()=>{
    if(!live||!googleButton.current)return;
@@ -63,6 +67,9 @@ export default function SignIn({session,upgrade=false,onBack}){
   }).catch(()=>{if(live)setGoogle('failed')});
   return()=>{live=false};
  },[config]);
+ // Real accounts are still loading on the server: ask again until they're ready.
+ const waiting=accountsDown||(hasGoogle(config)&&config.accounts_ready===false);
+ useEffect(()=>{if(!waiting||accountsDown)return;const timer=setTimeout(()=>{if(!working.current)setAttempt(n=>n+1)},8000);return()=>clearTimeout(timer)},[waiting,accountsDown,config]);
  function testSignIn(e){
   e.preventDefault();const clean=name.replace(/:/g,' ').trim();if(!clean)return;
   run('fake',()=>session.signInWithGoogle(`fake:${clean.toLowerCase().replace(/\s+/g,'-')}:${clean}`));
@@ -71,7 +78,7 @@ export default function SignIn({session,upgrade=false,onBack}){
  const demo=!upgrade&&<button type="button" className="primary signin-demo" disabled={busy!==null} onClick={()=>run('demo',session.startDemo)}>
   {busy==='demo'?<><span>Setting up your demo…</span><LoaderCircle className="spinner" size={21}/></>:<><span>{demoEnded?'Start a new demo':'Try the demo'}</span><ArrowRight size={21}/></>}
  </button>;
- return <div className="signin experience"><div className="scene-panorama" aria-hidden="true"/><main className="signin-main">
+ return <div className={'signin experience'+(framed?' is-framed':'')}><div className="scene-panorama" aria-hidden="true"/><main className="signin-main">
   {upgrade&&<button type="button" className="signin-back" disabled={busy!==null} onClick={onBack}><ArrowLeft size={18}/>Back to the demo</button>}
   <img className="signin-logo" src="/mockup-logo.png" width="530" height="122" alt="Commutr"/>
   <div className="signin-muta"><Mascot/></div>
@@ -82,7 +89,7 @@ export default function SignIn({session,upgrade=false,onBack}){
    {demo}
    {!upgrade&&<p className="signin-hint">No account needed. You get your own private demo.</p>}
    {error&&<p className="inline-error" role="alert">{error}</p>}
-   {config?.google_client_id?<div className="signin-google" aria-busy={busy==='google'||google==='loading'}>
+   {waiting?<p className="signin-waiting" role="status"><strong>Accounts are waking up</strong>{accountsDown?'If you were signed in, this page opens by itself.':'Google sign-in will be back in a moment.'}</p>:config?.google_client_id?<div className="signin-google" aria-busy={busy==='google'||google==='loading'}>
     <div ref={googleButton} className={'signin-google-button'+(busy!==null?' is-busy':'')} inert={busy!==null?'':undefined}/>
     {google==='loading'&&<p className="signin-quiet">Loading Google sign-in…</p>}
     {google==='failed'&&<p className="signin-quiet">Google sign-in didn’t load. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Try again</button></p>}
@@ -90,9 +97,9 @@ export default function SignIn({session,upgrade=false,onBack}){
    </div>:config?.fake_google?<form className="signin-test" onSubmit={testSignIn}>
     <label htmlFor="test-name">Test sign-in (development only)</label>
     <div><input id="test-name" autoComplete="off" maxLength={60} placeholder="Any name" value={name} onChange={e=>setName(e.target.value)}/><button disabled={busy!==null||!name.trim()}>{busy==='fake'?'Signing in…':'Sign in'}</button></div>
-   </form>:<div className="signin-google"><p className="signin-quiet">{configFailed?<>Couldn’t check Google sign-in. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Try again</button></>:config?'Google sign-in isn’t set up yet.':'\u00a0'}</p></div>}
+   </form>:null}
   </div>
-  <p className="signin-small">Student project. Merchants and rewards are demos, not real offers. Your location is only used to plan routes and while you record a trip.</p>
+  <p className="signin-small">Student project. Shops and rewards are made up. Your location is only used to plan routes and while you record a trip.</p>
  </main></div>;
 }
 

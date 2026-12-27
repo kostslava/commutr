@@ -10,6 +10,9 @@ const offPathM=50,offPathFixes=3,alreadyThereM=60; // same radius as the server�
 const showAccuracyM=100,followAccuracyM=60;
 const routeMode=mode=>mode==='walk'?'walk':mode==='bike'||mode==='scooter'?'bike':null;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const clockSlackMs=5000,oldFixMs=30000;
+const wrongClock='Your phone’s clock looks wrong, so these points can’t be counted. Set the time to automatic in your settings.';
+const demoFull='This demo has all the trips it can hold. Reset it in Wallet to start again.';
 const blocked='Location is blocked. Allow it in your browser settings, then resume.';
 
 // Unsent points and the route survive an app kill. Keys belong to one account and one
@@ -22,12 +25,13 @@ const drop=key=>{try{localStorage.removeItem(key)}catch{/* blocked */}};
 export default function useTripTracker(refresh,account){
  const accountId=account?.id??null,guest=isGuest(account);
  const [trip,setTripState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[reviewing,setReviewing]=useState(false),[samples,setSamples]=useState(0),[recording,setRecording]=useState(false),[waitingForLocation,setWaitingForLocation]=useState(false);
- const [position,setPosition]=useState(null),[live,setLive]=useState(null),[offline,setOffline]=useState(false),[weakGps,setWeakGps]=useState(false),[arrived,setArrived]=useState(false),[arrival,setArrival]=useState(null),[finishPending,setFinishPending]=useState(false);
+ const [position,setPosition]=useState(null),[live,setLive]=useState(null),[connection,setConnection]=useState('ok'),[looksThere,setLooksThere]=useState(false),[weakGps,setWeakGps]=useState(false),[arrived,setArrived]=useState(false),[arrival,setArrival]=useState(null),[finishPending,setFinishPending]=useState(false);
  const tripRef=useRef(null),accountRef=useRef(accountId),guestRef=useRef(guest),refreshRef=useRef(refresh),accountData=useRef(account),memory=useRef({});
  const watch=useRef(null),watchRun=useRef(0),wakeLock=useRef(null),sim=useRef(null);
  const pending=useRef([]),uploading=useRef(null),uploadTimer=useRef(null),lastUpload=useRef(0);
  const lastFix=useRef(null),lastSent=useRef(null),lastFixAt=useRef(0),route=useRef(null),along=useRef(0),offCount=useRef(0),leaps=useRef(0),rerouting=useRef(false),lastReroute=useRef(0);
  const starting=useRef(false),finishing=useRef(false),finishLater=useRef(false),celebrated=useRef(null),lastWake=useRef(-Infinity),restored=useRef(false),restoring=useRef(false),wakeRef=useRef();
+ const skew=useRef(0),clockOrigin=useRef(null),oldFixes=useRef(0),urgent=useRef(false),nearby=useRef(false),locking=useRef(false),holdUntil=useRef(0);
  accountRef.current=accountId;guestRef.current=guest;refreshRef.current=refresh;accountData.current=account;
 
  function setTrip(next){tripRef.current=next;setTripState(next)}
@@ -36,8 +40,25 @@ export default function useTripTracker(refresh,account){
 
  // ---- storage ----
  function savePoints(){const t=tripRef.current;if(!t||local(t)||sim.current||accountRef.current===null)return;const key=keyOf('points',accountRef.current,t.id);pending.current.length?write(key,pending.current):drop(key)}
- function saveLive(){const t=tripRef.current;if(!t||local(t)||accountRef.current===null)return;write(keyOf('live',accountRef.current,t.id),{route:route.current,along:along.current,destination:t.destination||null,finish:finishLater.current})}
+ function saveLive(){const t=tripRef.current;if(!t||local(t)||accountRef.current===null)return;write(keyOf('live',accountRef.current,t.id),{route:route.current,along:along.current,destination:t.destination||null,finish:finishLater.current||finishing.current,skew:skew.current,nearby:nearby.current})}
  function forget(id){drop(keyOf('points',accountRef.current,id));drop(keyOf('live',accountRef.current,id))}
+
+ // ---- phone clock ----
+ // `skew` is server time minus phone time. Points keep raw phone time for ordering and
+ // carry the skew of the moment they were recorded; it is applied when they are sent.
+ function learnClock(result,sentAt){
+  const server=Date.parse(result?.server_now);if(!Number.isFinite(server))return;
+  noteClock();skew.current=server-(sentAt+Date.now())/2;
+ }
+ // Wall time only falls behind the running timer when someone sets the clock back.
+ function noteClock(){
+  const origin=Date.now()-performance.now(),back=clockOrigin.current===null?0:clockOrigin.current-origin;clockOrigin.current=origin;
+  if(back<2000)return;
+  skew.current+=back;
+  for(const fix of new Set([lastFix.current,lastSent.current]))if(fix)fix.t-=back;
+  for(const at of [lastFixAt,lastUpload,lastReroute,lastWake,holdUntil])at.current-=back;
+ }
+ const corrected=({skew:off,...p})=>Math.abs(off||0)>clockSlackMs?{...p,timestamp:new Date(Date.parse(p.timestamp)+off).toISOString()}:p;
 
  // ---- route progress ----
  function showRoute(){
@@ -49,9 +70,9 @@ export default function useTripTracker(refresh,account){
   route.current=next?.path?.length>1?{path:next.path,km:Number(next.km)||pathLengthM(next.path)/1000,minutes:Number(next.minutes)||0,source:next.source||'street',rerouted:next.rerouted,lengthM:pathLengthM(next.path)}:null;
   along.current=0;offCount.current=0;leaps.current=0;showRoute();
  }
- async function reroute(from){
+ async function reroute(from,now=false){
   const t=tripRef.current,mode=routeMode(t?.mode);
-  if(!mode||!validPoint(t.destination)||rerouting.current||Date.now()-lastReroute.current<rerouteEveryMs)return;
+  if(!mode||!validPoint(t.destination)||rerouting.current||(!now&&Date.now()-lastReroute.current<rerouteEveryMs))return;
   rerouting.current=true;lastReroute.current=Date.now();
   try{
    const next=await api('/route',{mode,from:{lat:from.lat,lng:from.lng},to:{lat:t.destination.lat,lng:t.destination.lng}});
@@ -67,8 +88,10 @@ export default function useTripTracker(refresh,account){
   const r=route.current;
   if(!r){if(tripRef.current?.destination)reroute(fix);return}
   if(fix.accuracy>followAccuracyM)return;
+  // After reopening, one good fix is enough: they may be standing still somewhere new.
+  const now=urgent.current&&!(fix.accuracy>50);if(now)urgent.current=false;
   const at=followPath(r.path,fix,along.current,{movedM,accuracy:fix.accuracy||10,first:gapMs===Infinity});
-  if(at.off){if(at.distM>Math.max(offPathM,fix.accuracy||0)&&++offCount.current>=offPathFixes)reroute(fix);return}
+  if(at.off){if(at.distM>Math.max(offPathM,fix.accuracy||0)&&(++offCount.current>=offPathFixes||now))reroute(fix,now);return}
   offCount.current=0;
   // A far skip along the route needs a second fix, unless there was a real gap.
   if(at.leap&&gapMs<checkEveryMs&&++leaps.current<2)return;
@@ -79,18 +102,28 @@ export default function useTripTracker(refresh,account){
  // ---- every position, real or simulated, comes through here ----
  function add(p){
   const t=tripRef.current;if(!t||finishing.current)return;
-  const time=Math.min(p.timestamp,Date.now()),fix={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy,t:time},last=lastFix.current;
+  noteClock();
+  let taken=p.timestamp;const wall=Date.now();
+  if(!sim.current){
+   // Some phones stamp fixes with satellite time even when their own clock is off.
+   if(Math.abs(skew.current)>clockSlackMs&&(wall-taken>oldFixMs||taken-wall>clockSlackMs)&&Math.abs(wall+skew.current-taken)<oldFixMs)taken-=skew.current;
+   // The first answer can be a cached position from somewhere else.
+   if(!lastFix.current&&wall-taken>oldFixMs&&++oldFixes.current<=3)return;
+  }
+  const time=Math.min(taken,wall),fix={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy,t:time},last=lastFix.current;
   lastFixAt.current=Date.now();setWaitingForLocation(false);
   if(last&&time<=last.t)return; // the watch and a one-off request can deliver the same fix
-  const to=t.destination,near=!sim.current&&validPoint(to)&&haversineM(fix,to)<80,sent=lastSent.current;
+  const to=t.destination,away=validPoint(to)?haversineM(fix,to):Infinity,near=!sim.current&&away<80,previous=lastSent.current;
   // The server skips points closer than 4 s apart, so don't store or send them,
   // unless this one is much better or could be the arrival.
-  if(!sent||time-sent.t>=everyMs||near||(sent.accuracy>50&&fix.accuracy<=50)){
-   pending.current.push({lat:fix.lat,lng:fix.lng,accuracy:fix.accuracy,timestamp:new Date(time).toISOString()});
-   lastSent.current=fix;savePoints();
+  if(!previous||time-previous.t>=everyMs||near||(previous.accuracy>50&&fix.accuracy<=50)){
+   pending.current.push({lat:fix.lat,lng:fix.lng,accuracy:fix.accuracy,timestamp:new Date(time).toISOString(),...(!sim.current&&skew.current&&{skew:Math.round(skew.current)})});
+   lastSent.current={...fix};savePoints();
   }
   const usable=!(fix.accuracy>showAccuracyM);setWeakGps(fix.accuracy>followAccuracyM);
   if(usable){
+   // Too rough for the server to call it an arrival, but the walker can.
+   const there=!sim.current&&fix.accuracy>50&&away<=fix.accuracy;nearby.current=there;setLooksThere(there);
    setPosition({lat:fix.lat,lng:fix.lng,accuracy:fix.accuracy});
    follow(fix,last?haversineM(last,fix):0,last?time-last.t:Infinity);
    lastFix.current=fix;if(!sim.current)saveLive();
@@ -107,27 +140,43 @@ export default function useTripTracker(refresh,account){
  // One request at a time. Resolves to true once nothing is left to send.
  function flush(){
   if(uploading.current)return uploading.current;
-  const t=tripRef.current;if(!t||local(t)||!pending.current.length)return Promise.resolve(true);
+  const t=tripRef.current;if(!t||local(t))return Promise.resolve(true);
+  if(!pending.current.length){setConnection('ok');return Promise.resolve(true)}
+  if(Date.now()<holdUntil.current)return Promise.resolve(false);
   const run=(async()=>{
+   let retimed=false;
    while(pending.current.length&&current(t.id)){
     const batch=pending.current.slice(0,500);lastUpload.current=Date.now();
-    let result;
-    try{result=await api(`/trips/${t.id}/points`,{points:batch},{timeout:15000})}
+    const sentAt=Date.now(),used=skew.current;let result;
+    try{result=await api(`/trips/${t.id}/points`,{points:batch.map(corrected)},{timeout:15000});learnClock(result,sentAt)}
     catch(e){
      if(!current(t.id))return false;
-     if(e.status===409){pending.current=[];savePoints();queueFinish();return true} // finished on another screen: fetch that result
-     if(e.status===404){lose(t.id);return false}
-     if(e.status!==400){setOffline(true);return false}
+     if(e.code==='account_changed'){leave(t.id);return false}
+     if(e.code==='trip_not_active'){pending.current=[];savePoints();queueFinish();return true} // finished on another screen: fetch that result
+     if(e.code==='not_found'){lose(t.id);return false}
+     if((e.status!==400||e.code==='bad_response')&&e.code!=='demo_full'){lostTouch(e);return false}
+     if(e.code==='demo_full')setError(demoFull);
      result={accepted:0}; // refused for good; keeping them would block every later point
     }
     if(!current(t.id))return false;
-    pending.current.splice(0,batch.length);savePoints();setOffline(false);setSamples(n=>n+(result.accepted||0));
+    if(!result.accepted&&result.rejected===batch.length){
+     // All refused: the clock was off when these were recorded. Now the offset is known.
+     if(!retimed&&Math.abs(skew.current-used)>clockSlackMs){retimed=true;for(const p of batch)p.skew=Math.round(skew.current);savePoints();continue}
+     setError(wrongClock);
+    }else if(result.accepted)setError(e=>e===wrongClock?'':e);
+    pending.current.splice(0,batch.length);savePoints();setConnection('ok');setSamples(n=>n+(result.accepted||0));
     if(result.arrived){setArrived(true);queueFinish()}
    }
    return true;
   })().finally(()=>{if(uploading.current===run)uploading.current=null});
   uploading.current=run;return run;
  }
+ // The server can say when to come back (waking up, rate limited).
+ function lostTouch(e){const after=e?.data?.retry_after_sec;if(after>0)holdUntil.current=Date.now()+Math.min(after,120)*1000;setConnection(navigator.onLine===false?'offline':'server')}
+ // This browser now belongs to someone else: stop, and leave nothing of this trip behind.
+ function leave(id){forget(id);clearTrip()}
+ // For sign out: send what is left, but never hold the person up for long.
+ const flushNow=(ms=4000)=>Promise.race([flush(),wait(ms).then(()=>false)]);
  const queueFinish=(ms=0)=>setTimeout(()=>{if(!tripRef.current)return;if(starting.current)queueFinish(200);else finish()},ms);
 
  // ---- GPS ----
@@ -141,11 +190,20 @@ export default function useTripTracker(refresh,account){
   const id=navigator.geolocation.watchPosition(p=>{if(run===watchRun.current)add(p)},e=>{if(run===watchRun.current)gpsError(e)},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
   if(run===watchRun.current)watch.current=id;else navigator.geolocation.clearWatch(id);
  }
+ // One request at a time; asked again if the lock was lost while it was being granted.
  async function holdScreen(){
-  if(wakeLock.current&&!wakeLock.current.released)return;
-  try{const lock=await navigator.wakeLock?.request('screen');if(!lock)return;if(watch.current===null){lock.release?.();return}wakeLock.current=lock}catch{/* unsupported or refused, e.g. low battery */}
+  const held=()=>wakeLock.current&&!wakeLock.current.released;
+  if(locking.current||!navigator.wakeLock)return;
+  locking.current=true;
+  try{
+   for(let i=0;i<3&&watch.current!==null&&!held()&&document.visibilityState!=='hidden';i++){
+    const lock=await navigator.wakeLock.request('screen').catch(()=>null);if(!lock)continue;
+    if(watch.current===null){lock.release?.()?.catch?.(()=>{});return}
+    wakeLock.current=lock;
+   }
+  }finally{locking.current=false}
  }
- function record(){lastFixAt.current=Date.now();setError('');setRecording(true);setWaitingForLocation(true);startWatch();holdScreen()}
+ function record(){lastFixAt.current=Date.now();oldFixes.current=0;urgent.current=true;setError('');setRecording(true);setWaitingForLocation(true);startWatch();holdScreen()}
  function stopRecording(){stopWatch();stopSimulation();wakeLock.current?.release?.()?.catch?.(()=>{});wakeLock.current=null;setRecording(false);setWaitingForLocation(false)}
 
  // ---- simulated walk (guests) ----
@@ -192,8 +250,11 @@ export default function useTripTracker(refresh,account){
     const destination=validPoint(options.destination)?{name:String(options.destination.name).slice(0,120),lat:options.destination.lat,lng:options.destination.lng}:null;
     let plan=null;if(pretend)plan=simulatePoints(options.route.path,mode.toLowerCase(),1);
     let active;
-    try{active=await api('/trips',{mode:mode.toLowerCase(),...(destination&&{destination}),...(plan&&{simulate:{duration_sec:Math.min(7200,Math.ceil(plan.durationSec*1.2)+30)}})})}
+    const sentAt=Date.now();
+    try{active=await api('/trips',{mode:mode.toLowerCase(),...(destination&&{destination}),...(plan&&{simulate:{duration_sec:Math.min(7200,Math.ceil(plan.durationSec*1.2)+30)}})});learnClock(active,sentAt)}
     catch(e){
+     if(e.code==='demo_full')throw new Error(demoFull);
+     if(e.status===429){const s=Math.ceil(e.data?.retry_after_sec||0);throw new Error(`Too many trips started in a short time. Try again ${s?s>90?`in ${Math.ceil(s/60)} minutes`:`in ${s} seconds`:'in a moment'}.`)}
      if(e.code!=='trip_already_active')throw e;
      await restore(e.data?.active_trip_id);if(!tripRef.current)throw e;
      setError('You already have a trip in progress, so we opened that one.');return tripRef.current;
@@ -213,16 +274,16 @@ export default function useTripTracker(refresh,account){
  function setLater(on){finishLater.current=on;setFinishPending(on)}
  function clearTrip(){
   stopRecording();clearTimeout(uploadTimer.current);uploadTimer.current=null;uploading.current=null;
-  pending.current=[];lastFix.current=null;lastSent.current=null;lastUpload.current=0;lastReroute.current=0;route.current=null;along.current=0;offCount.current=0;leaps.current=0;
-  setTrip(null);setSamples(0);setPosition(null);setLive(null);setOffline(false);setWeakGps(false);setArrived(false);setLater(false);
+  pending.current=[];lastFix.current=null;lastSent.current=null;lastUpload.current=0;lastReroute.current=0;route.current=null;along.current=0;offCount.current=0;leaps.current=0;urgent.current=false;nearby.current=false;holdUntil.current=0;setLooksThere(false);
+  setTrip(null);setSamples(0);setPosition(null);setLive(null);setConnection('ok');setWeakGps(false);setArrived(false);setLater(false);
  }
  function lose(id){forget(id);clearTrip();setError('That trip is no longer on the server, so it was closed.')}
- function celebrate(id,result){
+ function celebrate(id,result,close=false){
   forget(id);if(celebrated.current===id)return;
-  celebrated.current=id;memory.current={};setArrival(result);
+  celebrated.current=id;memory.current={};setArrival(close&&!result.trip.arrived?{...result,nearby:true}:result);
  }
  // A trip the server already closed returns the result it stored the first time.
- async function requestFinish(id){try{return await api(`/trips/${id}/finish`,{})}catch(e){if(e.status===409)return e.data?.result||null;throw e}}
+ async function requestFinish(id){try{return await api(`/trips/${id}/finish`,{})}catch(e){if(e.code==='trip_not_active')return e.data?.result||null;throw e}}
  async function finishPhoto(t){
   if(t.evidence_status!=='submitted')throw new Error('Add a photo before finishing.');
   const distance=t.photo_distance_km||t.distance_km||0;
@@ -238,6 +299,7 @@ export default function useTripTracker(refresh,account){
   finishing.current=true;setBusy(true);setError('');stopRecording();
   try{
    if(local(t))return await finishPhoto(t);
+   saveLive(); // marked as finishing, so closing the app now can't lose the result
    // A quiet retry only shows the review once the server has answered.
    if(!quiet)setReviewing(true);
    const reviewed=quiet?null:wait(reviewMs);
@@ -249,16 +311,17 @@ export default function useTripTracker(refresh,account){
    if(quiet)setReviewing(true);
    await (reviewed||wait(reviewMs));
    if(!current(t.id))return;
-   forget(t.id);clearTrip();
-   if(result)celebrate(t.id,result);
+   const close=nearby.current;forget(t.id);clearTrip();
+   if(result)celebrate(t.id,result,close);
    await refreshRef.current?.();
    return result||undefined;
   }catch(e){
    if(!current(t.id))return;
    if(local(t))setError(e.message);
-   else if(e.status===404)lose(t.id);
-   else if(!e.status||e.status>=500||e.status===429||e.status===401){setLater(true);setOffline(true);saveLive()}
-   else setError(e.message);
+   else if(e.code==='not_found')lose(t.id);
+   else if(e.code==='account_changed')leave(t.id);
+   else if(!e.status||e.code==='bad_response'||e.status>=500||e.status===429||e.status===401){setLater(true);lostTouch(e);saveLive()}
+   else {finishing.current=false;saveLive();setError(e.message)}
   }finally{finishing.current=false;setReviewing(false);setBusy(false)}
  }
 
@@ -276,21 +339,22 @@ export default function useTripTracker(refresh,account){
   if(document.visibilityState==='hidden')return;
   if(!restored.current&&accountRef.current!==null)restore();
   const t=tripRef.current;if(!t||local(t))return;
-  if(finishLater.current){finish({quiet:true});return}
+  if(finishLater.current){if(event?.type==='online')holdUntil.current=0;finish({quiet:true});return}
   if(sim.current){sim.current.tick();return}
   if(event?.type==='online')flush();
   if(watch.current===null||finishing.current)return;
   // Focus also fires on ordinary clicks and while the permission prompt closes.
   const now=Date.now();if(event?.type==='focus'&&(!lastFix.current||now-lastFixAt.current<5000))return;
   if(now-lastWake.current<wakeOnceMs)return;lastWake.current=now;
-  setWaitingForLocation(true);startWatch();holdScreen();
+  urgent.current=true;setWaitingForLocation(true);startWatch();holdScreen();
   const run=watchRun.current;
   currentPosition({timeout:15000}).then(p=>{if(run===watchRun.current)add({coords:{latitude:p.lat,longitude:p.lng,accuracy:p.accuracy},timestamp:p.timestamp})},e=>{if(run===watchRun.current&&e.code===1)gpsError(e)});
   flush();
  }
  function check(){
+  if(document.visibilityState!=='hidden'&&!restored.current&&accountRef.current!==null)restore();
   const t=tripRef.current;if(!t||local(t)||document.visibilityState==='hidden'||finishing.current)return;
-  if(finishLater.current){finish({quiet:true});return}
+  if(finishLater.current){if(Date.now()>=holdUntil.current)finish({quiet:true});return}
   if(pending.current.length)flush();
   if(watch.current!==null&&Date.now()-lastFixAt.current>quietGpsMs){lastFixAt.current=Date.now();setWaitingForLocation(true);startWatch()}
  }
@@ -318,14 +382,15 @@ export default function useTripTracker(refresh,account){
     // The app closed between finishing and showing the result: the server still has it.
     const unfinished=read(prefix+old)?.finish&&trips.find(t=>String(t.id)===old);
     if(!unfinished){forget(old);continue}
-    try{const result=await requestFinish(unfinished.id);if(accountRef.current!==id)return;if(result)celebrate(unfinished.id,result);else forget(old)}catch{/* kept for next time */}
+    try{const result=await requestFinish(unfinished.id);if(accountRef.current!==id)return;if(result)celebrate(unfinished.id,result,read(prefix+old)?.nearby);else forget(old)}catch{/* kept for next time */}
    }
    if(!active||tripRef.current)return;
    const saved=read(prefix+active.id);
-   clearTrip();pending.current=read(keyOf('points',id,active.id))||[];
+   clearTrip();skew.current=saved?.skew||0;pending.current=read(keyOf('points',id,active.id))||[];
    setTrip({...active,destination:active.destination||saved?.destination||null});
    if(local(active))return;
    if(saved?.route?.path?.length>1){setRoute(saved.route);along.current=active.simulated?0:Math.min(saved.along||0,route.current.lengthM);showRoute()}
+   nearby.current=Boolean(saved?.nearby);
    if(saved?.finish){setLater(true);if(!runningId)finish({quiet:true});return}
    if(active.simulated){if(route.current)simulate(tripRef.current);return}
    // Resume by itself only when that can't open a permission prompt.
@@ -341,5 +406,5 @@ export default function useTripTracker(refresh,account){
  },[accountId]);
 
  function reset(){const t=tripRef.current;if(t)forget(t.id);clearTrip();setArrival(null);setError('');memory.current={}}
- return {memory,trip,error,busy,reviewing,samples,recording,waitingForLocation,position,destination:trip?.destination||null,live,offline,weakGps,arrived,arrival,finishPending,guest,clearArrival:()=>setArrival(null),start,finish,uploadEvidence,reset};
+ return {memory,trip,error,busy,reviewing,samples,recording,waitingForLocation,position,destination:trip?.destination||null,live,offline:connection==='offline',uploadPaused:connection!=='ok',looksThere,weakGps,arrived,arrival,finishPending,guest,clearArrival:()=>setArrival(null),start,finish,flushNow,uploadEvidence,reset};
 }

@@ -83,7 +83,7 @@ it('asks for one fresh fix on reopening, replaces the dead watch and updates at 
 });
 it('restarts a watch that goes quiet while the app is open',async()=>{await begin();await move(50);const before=watches.length;await settle(45000);expect(watches.length).toBeGreaterThan(before)});
 it('keeps offline points through an app kill and resumes by itself when allowed',async()=>{
- const first=await begin();await move(50);server.online=false;await move(100);await move(150);expect(first.result.current.offline).toBe(true);expect(JSON.parse(localStorage.getItem(pointsKey))).toHaveLength(2);first.unmount();
+ const first=await begin();await move(50);server.online=false;await move(100);await move(150);expect(first.result.current.uploadPaused).toBe(true);expect(JSON.parse(localStorage.getItem(pointsKey))).toHaveLength(2);first.unmount();
  server.online=true;const {result}=renderHook(()=>useTripTracker(vi.fn(),user));await settle();await settle();
  expect(result.current.trip.id).toBe(5);expect(result.current.recording).toBe(true);expect(pathLengthM(result.current.live.path)).toBeCloseTo(450,0);
  await move(200);expect(server.stored).toHaveLength(4);expect(localStorage.getItem(pointsKey)).toBeNull();
@@ -119,4 +119,62 @@ it('catches up after a hidden tab froze the timers, and ignores simulate for rea
  const view=renderHook(()=>useTripTracker(vi.fn(),guest));await settle();await act(async()=>{await view.result.current.start('Walk',{destination:dest,route,simulate:true})});
  vi.setSystemTime(Date.now()+30000);await fire('visibilitychange',document);await settle(6000);expect(server.finishes).toBe(1);cleanup();
  server={...server,trips:[],finished:null};api.mockClear();await begin(user,{simulate:true});expect(calls('/trips')[0][1].simulate).toBeUndefined();expect(geo.watchPosition).toHaveBeenCalled();
+});
+
+// ---- phone clock, reopening, lost replies ----
+const serverClock=ms=>{const normal=api.getMockImplementation();api.mockImplementation(async(p,b)=>{
+ if(p==='/trips/5/points'){const now=Date.now()+ms,bad=b.points.filter(x=>Math.abs(Date.parse(x.timestamp)-now)>120000);if(bad.length===b.points.length)return {accepted:0,rejected:bad.length,server_now:new Date(now).toISOString()}}
+ const out=await normal(p,b);return p.startsWith('/trips')&&b?{...out,server_now:new Date(Date.now()+ms).toISOString()}:out})};
+it.each([600000,-600000])('corrects a phone clock that is off by %i ms',async ms=>{
+ serverClock(ms);const {result}=await begin();await move(50);await move(100);await settle(4000);
+ expect(server.stored).toHaveLength(2);expect(Math.abs(Date.parse(server.stored[1].timestamp)-Date.now()-ms)).toBeLessThan(10000);expect(server.stored[0].skew).toBeUndefined();expect(result.current.error).toBe('');expect(pathLengthM(result.current.live.path)).toBeCloseTo(500,0);
+});
+it('leaves small clock differences alone',async()=>{serverClock(2000);await begin();const now=Date.now()+5000;await move(50);expect(Date.parse(server.stored[0].timestamp)).toBe(now)});
+it('resends once with the right time when the clock changed, and says so if nothing can be used',async()=>{
+ const {result}=await begin();await move(50);serverClock(600000);await move(100);await settle(4000);expect(server.stored).toHaveLength(2);expect(result.current.error).toBe('');
+ const normal=api.getMockImplementation();api.mockImplementation(async(p,b)=>p==='/trips/5/points'?{accepted:0,rejected:b.points.length,server_now:new Date(Date.now()+600000).toISOString()}:normal(p,b));
+ await move(150);await settle(4000);expect(result.current.error).toMatch(/clock looks wrong/);
+});
+it('keeps the path moving when the phone clock steps back mid-trip',async()=>{
+ const {result}=await begin();await move(50);vi.setSystemTime(Date.now()-300000);await move(120);expect(pathLengthM(result.current.live.path)).toBeCloseTo(480,0);
+});
+it('ignores a first position that is minutes old',async()=>{
+ const {result}=await begin();await act(async()=>{watches.at(-1).cb({...fix(400),timestamp:Date.now()-120000})});expect(result.current.position).toBeNull();await move(20);expect(result.current.position.lat).toBeCloseTo(at(20)[0],5);
+});
+it('reroutes from the first good fix when reopened off the route',async()=>{
+ const {result}=await begin();await move(50);await settle(600000);geo.getCurrentPosition.mockImplementation(cb=>cb(fix(200,300)));await fire('visibilitychange',document);
+ expect(calls('/route')).toHaveLength(1);expect(result.current.live.path[0][1]).toBeCloseTo(at(200,300)[1],5);
+});
+it('still shows the arrival when the app is closed during the review',async()=>{
+ const first=await begin();await move(300);await move(560);expect(server.finishes).toBe(1);expect(first.result.current.reviewing).toBe(true);first.unmount();
+ server.trips=[{id:5,mode:'walk',status:'finished'}];const {result}=renderHook(()=>useTripTracker(vi.fn(),user));await settle();expect(result.current.arrival).toBe(server.finished);
+});
+it('offers to finish when the destination is inside a rough fix, without claiming they stopped early',async()=>{
+ const {result}=await begin();await move(300);await move(530,0,90);expect(result.current.looksThere).toBe(true);
+ const normal=api.getMockImplementation();api.mockImplementation(async(p,b)=>{const out=await normal(p,b);return p.endsWith('/finish')?{...out,trip:{...out.trip,arrived:false}}:out});
+ await act(async()=>{const done=result.current.finish();await vi.advanceTimersByTimeAsync(3000);await done});expect(result.current.arrival.nearby).toBe(true);
+});
+it('keeps trying to load a running trip after a failed start-up',async()=>{
+ server.trips=[{id:5,mode:'walk',status:'active'}];server.online=false;const {result}=renderHook(()=>useTripTracker(vi.fn(),user));await settle();expect(result.current.trip).toBeNull();server.online=true;await settle(16000);expect(result.current.trip.id).toBe(5);
+});
+it('holds exactly one wake lock when the app is hidden and shown while asking',async()=>{
+ const locks=[];Object.defineProperty(navigator,'wakeLock',{configurable:true,value:{request:async()=>{await new Promise(r=>setTimeout(r,500));const l={released:false,release:async()=>{l.released=true}};locks.push(l);return l}}});
+ const {result}=await begin();visibility='hidden';await fire('visibilitychange',document);visibility='visible';await settle(2000);await fire('visibilitychange',document);await fire('pageshow');await settle(2000);
+ expect(locks.filter(l=>!l.released)).toHaveLength(1);act(()=>result.current.reset());await settle(1000);expect(locks.filter(l=>!l.released)).toHaveLength(0);delete navigator.wakeLock;
+});
+it('sends unsent points before signing out, and gives up quickly when it cannot',async()=>{
+ const {result}=await begin();server.online=false;await move(50);server.online=true;let sent;await act(async()=>{sent=await result.current.flushNow()});expect(sent).toBe(true);expect(server.stored).toHaveLength(1);
+ api.mockImplementation(()=>new Promise(()=>{}));await move(100);await act(async()=>{const wait=result.current.flushNow();await vi.advanceTimersByTimeAsync(4100);sent=await wait});expect(sent).toBe(false);
+});
+it('stops and keeps nothing when the browser now belongs to another account',async()=>{
+ const {result}=await begin();await move(50);const normal=api.getMockImplementation();api.mockImplementation(async(p,b)=>{if(b)throw fail(409,{error:{code:'account_changed'}});return normal(p,b)});await move(100);
+ expect(result.current.trip).toBeNull();expect(result.current.recording).toBe(false);expect(Object.keys(localStorage).filter(k=>/commutr:(points|live)/.test(k))).toHaveLength(0);
+});
+it('waits as long as the server asks, keeping the points, and never says offline when online',async()=>{
+ const {result}=await begin();await move(50);const normal=api.getMockImplementation();let tries=0;api.mockImplementation(async(p,b)=>{if(p==='/trips/5/points'){tries++;throw fail(503,{error:{code:'accounts_unavailable'},retry_after_sec:20})}return normal(p,b)});
+ await move(100);await move(150);await move(200);expect(tries).toBe(1);expect(result.current.uploadPaused).toBe(true);expect(result.current.offline).toBe(false);
+ api.mockImplementation(normal);await settle(30000);expect(server.stored).toHaveLength(4);expect(result.current.uploadPaused).toBe(false);
+});
+it.each([['demo_full',409,/Reset it in Wallet/],['rate_limited',429,/Try again in 40 seconds/]])('explains %s when a trip can’t start',async(code,status,words)=>{
+ api.mockImplementation(async(p,b)=>{if(p==='/trips'&&b)throw fail(status,{error:{code},retry_after_sec:40});return {trips:[]}});const {result}=await begin(guest);expect(result.current.error).toMatch(words);expect(result.current.trip).toBeNull();
 });

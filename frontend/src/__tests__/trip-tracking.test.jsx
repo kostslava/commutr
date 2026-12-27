@@ -10,7 +10,7 @@ let gpsCallback,ago;
 // Fixes five seconds apart, all in the past.
 const point=()=>({coords:{latitude:43.45,longitude:-80.49,accuracy:5},timestamp:Date.now()-(ago-=5000)});
 const geo={getCurrentPosition:vi.fn(),watchPosition:vi.fn(),clearWatch:vi.fn()};
-beforeEach(()=>{ago=60000;sessionStorage.clear();localStorage.clear();api.mockReset();geo.getCurrentPosition.mockClear();geo.watchPosition.mockClear();Object.defineProperty(navigator,'geolocation',{value:geo,configurable:true});geo.getCurrentPosition.mockImplementation(resolve=>resolve(point()));geo.watchPosition.mockImplementation(cb=>{gpsCallback=cb;queueMicrotask(()=>cb(point()));return 42});geo.clearWatch.mockReset();api.mockImplementation(async(path)=>path==='/trips'?{trips:[]}:{});});
+beforeEach(()=>{ago=25000;sessionStorage.clear();localStorage.clear();api.mockReset();geo.getCurrentPosition.mockClear();geo.watchPosition.mockClear();Object.defineProperty(navigator,'geolocation',{value:geo,configurable:true});geo.getCurrentPosition.mockImplementation(resolve=>resolve(point()));geo.watchPosition.mockImplementation(cb=>{gpsCallback=cb;queueMicrotask(()=>cb(point()));return 42});geo.clearWatch.mockReset();api.mockImplementation(async(path)=>path==='/trips'?{trips:[]}:{});});
 afterEach(cleanup);
 describe('foreground trip lifecycle',()=>{
  it('does not prompt on mount and coalesces repeated start requests',async()=>{
@@ -54,7 +54,7 @@ describe('foreground trip lifecycle',()=>{
  });
  it('resumes an existing trip without creating another and retries a failed GPS upload before finishing',async()=>{
   let uploads=0;api.mockImplementation(async(path,body)=>path==='/trips'?{trips:[{id:11,mode:'walk',status:'active'}]}:path.endsWith('/points')?(++uploads===1?Promise.reject(new Error('offline')):{accepted:body.points.length}):{trip:{id:11,points_awarded:4}});
-  const {result}=renderHook(()=>useTripTracker(vi.fn(),user));await waitFor(()=>expect(result.current.trip?.id).toBe(11));await act(async()=>{await result.current.start('walk')});await waitFor(()=>expect(result.current.offline).toBe(true));await act(async()=>{await result.current.finish()});expect(uploads).toBe(2);expect(api.mock.calls.some(([p,b])=>p==='/trips'&&b)).toBe(false);expect(result.current.trip).toBe(null);
+  const {result}=renderHook(()=>useTripTracker(vi.fn(),user));await waitFor(()=>expect(result.current.trip?.id).toBe(11));await act(async()=>{await result.current.start('walk')});await waitFor(()=>expect(result.current.uploadPaused).toBe(true));await act(async()=>{await result.current.finish()});expect(uploads).toBe(2);expect(api.mock.calls.some(([p,b])=>p==='/trips'&&b)).toBe(false);expect(result.current.trip).toBe(null);
  });
  it('retains the active trip when uploads still fail and makes recording resumable',async()=>{
   api.mockImplementation(async(path,body)=>path==='/trips'?(body?{id:12,mode:'bike',status:'active'}:{trips:[]}):Promise.reject(new Error('offline')));

@@ -35,7 +35,7 @@ function Card({result,close,navigate}){
   <div className="arrival-body">
    {kind&&<span className="arrival-kind">{kind}</span>}
    <h2 id="arrival-title">{there?'You made it!':'Trip finished'}</h2>
-   {place&&<p className="arrival-place"><MapPin size={15} aria-hidden="true"/><span>{there?place:`You stopped before ${place}`}</span></p>}
+   {place&&<p className="arrival-place"><MapPin size={15} aria-hidden="true"/><span>{there?place:result.nearby?`Near ${place}`:`You stopped before ${place}`}</span></p>}
    <p className="arrival-points"><span aria-hidden="true"><strong>{points?'+':''}{shown}</strong> {points===1?'point':'points'}</span><span className="sr-only" role="status">{points?`You earned ${points} ${points===1?'point':'points'}.`:'No points this time.'}</span></p>
    {reason&&<p className="arrival-reason">{reason}</p>}
    <ul className="arrival-facts"><li><Route size={17} aria-hidden="true"/><span><strong>{distance}</strong>{trip.local_demo?'estimated':'counted'}</span></li>{Number.isFinite(user?.eco_score)&&<li><Leaf size={17} aria-hidden="true"/><span><strong>{user.eco_score}</strong>eco score</span></li>}{streak&&<li><Flame size={17} aria-hidden="true"/><span><strong>{days} {days===1?'day':'days'}</strong>streak</span></li>}</ul>
