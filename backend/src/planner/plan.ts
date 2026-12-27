@@ -2,7 +2,7 @@
 //
 //   1. Parse the request; resolve the origin (given or saved home) and the destination
 //      (saved place, demo merchant, or Nominatim). All on the server.
-//   2. Compute the options in code (routes.ts). This is also the fallback answer.
+//   2. Compute the options in code (routes.ts), with street routes from street.ts. This is also the fallback answer.
 //   3. Gemini (function calling): find_destination -> get_route_options (-> live buses,
 //      points), then ONE final call with a response schema: which place, which
 //      recommendation, the order, eco notes and a 1-2 sentence spoken summary.
@@ -22,7 +22,7 @@ import { userStatus } from '../status.js';
 import { ATTRIBUTION as GRT_ATTRIBUTION } from '../transit/config.js';
 import * as P from './config.js';
 import { getCachedPlan, planCacheKey, putCachedPlan } from './cache.js';
-import { parseDestination, PlaceBook, resolveDestination, resolveOrigin, type DestinationInput, type Origin, type Place, type PlaceKind } from './places.js';
+import { parseDestination, PlaceBook, resolveDestination, resolveOrigin, personalPlaceAt, type DestinationInput, type Origin, type Place, type PlaceKind } from './places.js';
 import { computedRecommendation, liveData, PLAN_MODES, type PlanMode, type PlanOption } from './routes.js';
 import { optionJson, optionsFor, PLANNER_TOOLS, runPlannerTool, type ToolCtx } from './tools.js';
 
@@ -34,13 +34,16 @@ export type PlanResponse = {
   origin: Origin['kind'];
   /** The starting point in words: "your saved home", "your current location" or a place name. Never coordinates. */
   origin_name: string;
-  options: PlanOption[];
+  options: (Omit<PlanOption, 'path'> & { path?: PlanOption['path'] })[];
   recommendation: PlanMode | null;
   summary: string;
   attribution: string[];
+  map_origin?: MapPoint;
+  map_destination?: MapPoint;
 };
+type MapPoint = { name: string; lat: number; lng: number };
 
-export type PlanError = { status: 400 | 404 | 503; code: string; message: string; summary: string };
+export type PlanError = { status: 400 | 404 | 422 | 503; code: string; message: string; summary: string };
 
 const fail = (status: PlanError['status'], code: string, message: string, summary: string): PlanError => ({ status, code, message, summary });
 
@@ -182,6 +185,11 @@ function withStart(summary: string, start: string): string {
   return summary.toLowerCase().startsWith(`from ${start.toLowerCase()}`) ? summary : `Starting from ${start}. ${summary}`;
 }
 
+const mapPoints = (origin: Origin, place: Place) => ({
+  map_origin: { name: origin.name, lat: origin.at[0], lng: origin.at[1] },
+  map_destination: { name: place.display_name, lat: place.at[0], lng: place.at[1] },
+});
+
 function decisionResponse(place: Place, options: PlanOption[], d: Decision, allowed: Set<number>, base: { origin: Origin; attribution: string[]; cached: boolean }): PlanResponse {
   let summary = clean(d.summary);
   if (!summary || summary.length > P.SUMMARY_MAX_CHARS || !onlyKnownNumbers(summary, allowed)) {
@@ -203,15 +211,27 @@ function decisionResponse(place: Place, options: PlanOption[], d: Decision, allo
     recommendation: d.recommendation,
     summary,
     attribution: base.attribution,
+    ...mapPoints(base.origin, place),
   };
 }
 
 const attributionFor = (usedSearch: boolean) => [GRT_ATTRIBUTION, ...(usedSearch ? [P.OSM_ATTRIBUTION] : [])];
 
-/** `startedAt`/`budgetMs` let a caller that did work first (the companion plan) share one deadline. */
-export type PlanBudget = { startedAt?: number; budgetMs?: number };
+/**
+ * `startedAt`/`budgetMs` let a caller that did work first (the companion plan) share one deadline.
+ * `geometry`: include each option's path and the map points. Off by default, so the voice
+ * agent's tool answers never carry coordinates.
+ */
+export type PlanBudget = { startedAt?: number; budgetMs?: number; geometry?: boolean };
 
 export async function plan(db: DB, userId: number, body: Record<string, unknown>, budget: PlanBudget = {}): Promise<PlanResponse | PlanError> {
+  const result = await makePlan(db, userId, body, budget);
+  if (isPlanError(result) || budget.geometry) return result;
+  const { map_origin: _o, map_destination: _d, ...rest } = result;
+  return { ...rest, options: rest.options.map(({ path: _p, ...o }) => o) };
+}
+
+async function makePlan(db: DB, userId: number, body: Record<string, unknown>, budget: PlanBudget = {}): Promise<PlanResponse | PlanError> {
   const started = budget.startedAt ?? Date.now();
   const deadline = started + (budget.budgetMs ?? P.PLAN_BUDGET_MS);
   const left = () => deadline - Date.now();
@@ -224,6 +244,10 @@ export async function plan(db: DB, userId: number, body: Record<string, unknown>
   if (origin === 'origin_not_found') return fail(404, 'origin_not_found', 'No place in Kitchener-Waterloo matches origin_name', "I couldn't find that starting point in Kitchener-Waterloo. Can you name another place nearby?");
   if (origin === 'search_unavailable') return fail(503, 'search_unavailable', 'Place search is unavailable right now', "I can't look up places right now. Can you name a saved place, like home?");
   if (!origin) return fail(400, 'no_origin', 'No starting point: send origin_name or origin_lat and origin_lng, or save a home location.', 'Where are you starting from?');
+  if (!P.inKwArea(...origin.at)) return fail(422, 'outside_area', `The starting point is outside the area. ${P.OUTSIDE_AREA_MESSAGE}`, 'That starting point is outside Kitchener-Waterloo. Can you name a place inside it?');
+  // Also catches swapped latitude and longitude.
+  const outside = () => fail(422, 'outside_area', `The destination is outside the area. ${P.OUTSIDE_AREA_MESSAGE}`, 'That place is outside Kitchener-Waterloo. Can you name one inside it?');
+  if (typeof dest === 'object' && !P.inKwArea(dest.lat, dest.lng)) return outside();
 
   const livePromise = liveData(Math.min(3_000, left() - P.FALLBACK_RESERVE_MS));
   const book = new PlaceBook();
@@ -232,12 +256,12 @@ export async function plan(db: DB, userId: number, body: Record<string, unknown>
   });
 
   // Cache hit: Gemini's earlier decision, today's numbers. No geocoding, no Gemini call.
-  const cacheKey = planCacheKey(userId, dest, origin);
+  const cacheKey = planCacheKey(userId, dest, origin, personalPlaceAt(db, userId, dest));
   const hit = getCachedPlan(cacheKey);
   if (hit) {
     const place = book.add(hit.place);
     const ctx = await newCtx([place]);
-    const options = optionsFor(ctx, place);
+    const options = await optionsFor(ctx, place);
     if (options.some((o) => o.mode === hit.recommendation)) {
       const allowed = numbersIn(JSON.stringify(options.map(optionJson)) + ' ' + place.safe_name + ' ' + (typeof dest === 'string' ? dest : dest.name));
       const d: Decision = { recommendation: hit.recommendation, order: hit.order, summary: hit.optionNumbers === optionNumbers(options) ? hit.summary : computedSummary(origin.name, place.display_name, options, hit.recommendation), eco_notes: new Map(hit.eco_notes) };
@@ -252,15 +276,20 @@ export async function plan(db: DB, userId: number, body: Record<string, unknown>
       ? fail(404, 'destination_not_found', 'No place in Kitchener-Waterloo matches that destination', "I couldn't find that place in Kitchener-Waterloo. Can you say it another way?")
       : fail(503, 'search_unavailable', 'Place search is unavailable right now', "I can't look up places right now. Try a saved place like home, or try again soon.");
   }
-  const candidates = resolved.candidates.filter((p) => haversineKm(origin.at, p.at) <= P.MAX_TRIP_KM);
+  // Searches only return places inside the area; a saved place can be anywhere.
+  const inside = resolved.candidates.filter((p) => P.inKwArea(...p.at));
+  if (!inside.length) return outside();
+  const candidates = inside.filter((p) => haversineKm(origin.at, p.at) <= P.MAX_TRIP_KM);
   if (!candidates.length) return fail(400, 'too_far', `The destination is more than ${P.MAX_TRIP_KM} km away`, 'That place is too far away for walking, biking or a local bus.');
 
   const ctx = await newCtx(candidates);
+  // Start on the best match now: its street routes load while Gemini reads the request.
+  void optionsFor(ctx, candidates[0]!);
   const attribution = attributionFor(resolved.usedSearch);
 
   // Computed answer: the best-matching place (candidates are ranked by name match, then distance).
-  const computed = (place: Place): PlanResponse => {
-    const options = optionsFor(ctx, place);
+  const computed = async (place: Place): Promise<PlanResponse> => {
+    const options = await optionsFor(ctx, place);
     const rec = computedRecommendation(options);
     return {
       source: 'computed',
@@ -272,6 +301,7 @@ export async function plan(db: DB, userId: number, body: Record<string, unknown>
       recommendation: rec,
       summary: computedSummary(origin.name, place.display_name, options, rec),
       attribution,
+      ...mapPoints(origin, place),
     };
   };
 
@@ -296,7 +326,7 @@ export async function plan(db: DB, userId: number, body: Record<string, unknown>
 
     const place = book.get(answer.place_id);
     if (!place) throw new Error('answer names an unknown place');
-    const options = optionsFor(ctx, place);
+    const options = await optionsFor(ctx, place);
     if (!options.some((o) => o.mode === answer.recommendation)) throw new Error('recommendation is not one of the options');
 
     const response = decisionResponse(place, options, answer, allowed, { origin, attribution, cached: false });

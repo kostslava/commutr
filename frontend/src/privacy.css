@@ -1,0 +1,10 @@
+.privacy{box-sizing:border-box;min-height:100dvh;max-width:calc(68ch + 48px);margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 24px calc(56px + env(safe-area-inset-bottom));font-size:17px;font-weight:500;line-height:1.6;color:var(--ink);overflow-wrap:break-word}
+html:has(.privacy),body:has(.privacy){background:#fff9ee}
+.privacy h1{margin:12px 0 0;font-size:44px;line-height:1.1}
+.privacy h2{margin:44px 0 10px;font-size:26px;line-height:1.2;text-wrap:balance}
+.privacy h3{margin:24px 0 4px;font-family:'Nunito',sans-serif;font-size:18px;font-weight:900;line-height:1.3}
+.privacy p{margin:0 0 12px;text-wrap:pretty}.privacy .privacy-date{margin:6px 0 22px;font-size:15px;color:#3b5f45}
+.privacy ul{margin:0 0 12px;padding-left:22px}.privacy li{margin:0 0 10px;padding-left:2px}
+.privacy strong{font-weight:900}
+.privacy a{font-weight:800;text-decoration:underline;text-underline-offset:3px}
+.privacy-home{display:inline-flex;align-items:center;min-height:44px}

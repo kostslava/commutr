@@ -2,9 +2,9 @@
 
 Vercel project `kostslavas-projects/commutr` is connected to `kostslava/commutr` on GitHub. Its **Root Directory** is `frontend`; the project uses Vite on Node 24, runs `npm ci` and `npm run build`, and publishes `dist`. Pushes to `main` deploy production automatically. The root `.vercelignore` excludes backend source, docs and filming files from manual CLI uploads.
 
-`vercel.json` forwards `/api/*` and `/health` to `https://commutr-backend.onrender.com` without changing the browser's paths. `/routing/*` forwards street-path requests to the existing Valhalla provider. Other app navigations fall back to `index.html`; API failures are not rewritten to HTML. Leave `VITE_API_URL` unset so API calls use this same-origin proxy. Keep all Gemini and ElevenLabs keys on Render, with no provider credentials in Vercel's frontend environment.
+`vercel.json` forwards `/api/*` and `/health` to `https://commutr-backend.onrender.com` without changing the browser's paths. Street routes come from the backend (`POST /api/route` and `/api/plan`). Other app navigations fall back to `index.html`; API failures are not rewritten to HTML. Leave `VITE_API_URL` unset so API calls use this same-origin proxy. Keep all Gemini and ElevenLabs keys on Render, with no provider credentials in Vercel's frontend environment.
 
-The Render service currently returns 200 from `/health` and `/api/me`. The backend owner confirmed that demo data reseeds on boot and does not require persistent storage for this demo.
+Sign-in uses an HttpOnly cookie, so the app and `/api` must stay on the same address. For Google sign-in, add the site's address to the Google client's **Authorized JavaScript origins**, and set `GOOGLE_CLIENT_ID`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` on Render. Without them only the guest demo works. Starting the server never deletes accounts or trips.
 
 ## Voice confirmations
 
@@ -18,16 +18,12 @@ After Vercel authorization, verify the deployed `/health` and `/api/me`, a route
 
 Muta's `get_route_safety` client tool calls `POST /api/companion/route-safety`. It sends the planned map's origin and destination coordinates when both exist; otherwise it sends the tool's destination name. The tool receives the unchanged JSON. Available ratings appear in a scrollable map card with all four factor notes, the source note and every Mapillary attribution line. Changing the planned route clears the card, and late responses for an old route are ignored. Unavailable results are left for Muta to summarize. No backend or live-agent settings were changed.
 
-## Photo trips
+## Trips
 
-Selecting a valid photo on the map immediately starts a simulated 1.4-second upload (no second upload click is needed) with a spinner and progress bar, then shows “Photo uploaded”. No image is sent to the backend. The explicit “Photo trip · no GPS” flow starts and finishes in the browser. Attaching a photo to an existing GPS trip also opts that trip into browser completion. Both require a photo confirmation and a selected route distance, and calculate points from distance and mode (walk 10/km, bike 6/km, transit 12/km). A localStorage ledger credits each trip ID once and caps the combined browser and current server daily total at 200, using Toronto dates. The header, wallet and recent trips include these browser points and retain them across reloads.
+GPS trips are scored by the backend, which also decides arrival. `useTripTracker.js` records, restores after a reload, gets a fresh position on reopening and finishes once on arrival. Unsent points wait in browser storage under the account's id and are cleared on sign-out.
 
-This ledger is temporary: it does not modify backend balances, reward affordability or redemption rules. Server redemption continues to use server-owned points until the real photo integration is connected. Previously loaded server rehearsal trips can complete locally and are suppressed for the rest of that browser session. GPS trips completed without a photo still use backend scoring; the tracker retains its real multipart upload path for non-demo callers.
-
-Trip completion shows a short Muta review animation before revealing or crediting browser points. Duplicate finish requests are ignored during review. The mobile navigation bar sits 6 px above the bottom safe-area inset.
-
-Muta's `start_trip` tool uses the photo trip path without requesting geolocation. It carries the currently planned route's destination and the selected mode's distance into the tracker, so photo completion can calculate points. Without a plan it can still start; choose a destination on the map before finishing. The tool confirms that the trip started and asks for a photo, rather than claiming GPS is recording.
+Guests can also use **Simulate walk**, which plays realistic points through the same path and the real scoring, and the no-GPS **photo trip**, whose points stay in the browser. Neither is available to signed-in users, so a photo can't bypass the speed checks.
 
 ## Wallet reset
 
-The bottom of Wallet has a “Reset wallet” button. It calls `POST /api/me/reset`, which atomically restores shared demo user 1 to 3,200 points, eco 98 and trust 1, deletes that user's redemptions and trips, and returns the fresh wallet/catalogue. Other users, reward definitions, saved locations and club memberships remain unchanged. The client clears browser photo credits and trip state only after server success, and ignores old refresh/GPS responses. Reset is unavailable while a trip operation or redemption is running.
+Guests only. Calls `POST /api/me/reset`, which restores that guest's own starting demo.

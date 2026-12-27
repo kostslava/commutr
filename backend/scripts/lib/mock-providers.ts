@@ -1,11 +1,12 @@
-// Fake Gemini, ElevenLabs, Nominatim and GRT feeds for the chat and planner tests,
+// Fake Gemini, ElevenLabs, Nominatim, Valhalla and GRT feeds for the chat and planner tests,
 // so tests never spend quota or depend on live data. Runs inside the test process;
-// the backend reaches it via GEMINI_BASE_URL, ELEVENLABS_BASE_URL, NOMINATIM_BASE_URL
-// and GRT_*_URLS. Every request is recorded so tests can inspect prompts.
+// the backend reaches it via GEMINI_BASE_URL, ELEVENLABS_BASE_URL, NOMINATIM_BASE_URL,
+// VALHALLA_BASE_URL and GRT_*_URLS. Every request is recorded so tests can inspect prompts.
 
 import { strToU8, zipSync } from 'fflate';
 import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
 import http from 'node:http';
+import { haversineKm, type LatLng } from '../../src/geo.js';
 
 const { transit_realtime } = GtfsRealtimeBindings;
 
@@ -17,7 +18,15 @@ export type GeminiRequest = { model: string; kind: 'chat' | 'transcribe' | 'tts'
 /** no_start: a good answer whose summary ignores the "Begin the summary with" instruction. */
 export type PlannerAnswer = 'good' | 'invalid' | 'invented_number' | 'unknown_place' | 'no_start';
 
+/**
+ * How the fake Valhalla answers. garbage: a shape that isn't a polyline. far: a good line
+ * that ends 400 m away. short: the wrong length for its line. loop: an absurd detour.
+ * no_route: Valhalla's own 400.
+ */
+export type StreetAnswer = 'normal' | 'slow' | 'error' | 'garbage' | 'far' | 'short' | 'loop' | 'not_json' | 'no_route';
+
 export type MockState = {
+  street: StreetAnswer;
   gemini: Mode;
   geminiTts: Mode;
   eleven: Mode;
@@ -38,6 +47,7 @@ export type Mock = {
   gemini: GeminiRequest[];
   eleven: { voice: string; text: string }[];
   nominatim: { url: string; q: string; userAgent: string; at: number }[];
+  valhalla: { mode: string; from: LatLng; to: LatLng; raw: string; clientId: string; at: number }[];
   count: (kind: GeminiRequest['kind']) => number;
   stop: () => Promise<void>;
 };
@@ -196,8 +206,31 @@ function vehiclesFeed(): Buffer {
   return feed([{ id: 'v1', vehicle: { trip: { tripId: 'T1', routeId: '7' }, vehicle: { id: 'bus-1' }, position: { latitude: p[0], longitude: p[1] }, timestamp: Math.floor(Date.now() / 1000) } }]);
 }
 
+/** Google polyline, 6 decimals. */
+function encodePolyline6(path: LatLng[]): string {
+  let out = '', last = [0, 0];
+  for (const p of path) {
+    const now = p.map((x) => Math.round(x * 1e6));
+    now.forEach((v, i) => {
+      let d = v - last[i]!;
+      d = d < 0 ? ~(d << 1) : d << 1;
+      for (; d >= 32; d >>>= 5) out += String.fromCharCode(((d & 31) | 32) + 63);
+      out += String.fromCharCode(d + 63);
+    });
+    last = now;
+  }
+  return out;
+}
+
+/** The fake street grid: walkers go along one street then the other; bikes the other way round, past a one-way block. */
+export function mockStreets(costing: string, from: LatLng, to: LatLng): LatLng[] {
+  if (costing === 'pedestrian') return [from, [to[0], from[1]], to];
+  return [from, [from[0], to[1] + 0.001], [to[0], to[1] + 0.001], to];
+}
+
 export async function startMockProviders(port: number): Promise<Mock> {
   const state: MockState = {
+    street: 'normal',
     gemini: 'normal',
     geminiTts: 'normal',
     eleven: 'normal',
@@ -212,6 +245,8 @@ export async function startMockProviders(port: number): Promise<Mock> {
   const gemini: GeminiRequest[] = [];
   const eleven: { voice: string; text: string }[] = [];
   const nominatim: { url: string; q: string; userAgent: string; at: number }[] = [];
+
+  const valhalla: Mock['valhalla'] = [];
 
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -258,6 +293,23 @@ export async function startMockProviders(port: number): Promise<Mock> {
       return send(200, fakeMp3(2000), 'audio/mpeg');
     }
 
+    // --- Valhalla: POST /route
+    if (req.url === '/route' && req.method === 'POST') {
+      const body = JSON.parse(raw || '{}');
+      const [from, to] = body.locations.map((l: any) => [l.lat, l.lon] as LatLng) as [LatLng, LatLng];
+      valhalla.push({ mode: body.costing, from, to, raw, clientId: String(req.headers['x-client-id'] ?? ''), at: Date.now() });
+      const kind = state.street;
+      if (kind === 'slow') await sleep(state.slowMs);
+      if (kind === 'error') return send(503, { error: 'mock valhalla down' });
+      if (kind === 'no_route') return send(400, { error_code: 442, error: 'No path could be found for input' });
+      if (kind === 'not_json') return send(200, Buffer.from('<html>busy</html>'), 'text/html');
+      let path = mockStreets(body.costing, from, to);
+      if (kind === 'far') path = [from, [to[0] + 0.0036, to[1]]];
+      if (kind === 'loop') path = [from, [from[0] + 0.2, from[1]], to];
+      const km = path.slice(1).reduce((n, p, i) => n + haversineKm(path[i]!, p), 0);
+      return send(200, { trip: { status: 0, units: 'kilometers', legs: [{ shape: kind === 'garbage' ? 'not a line \u0001' : encodePolyline6(path) }], summary: { length: kind === 'short' ? km / 10 : km, time: 600 } } });
+    }
+
     // --- Nominatim: GET /search?q=...
     if (req.url?.startsWith('/search') && req.method === 'GET') {
       const u = new URL(req.url, 'http://mock');
@@ -285,8 +337,13 @@ export async function startMockProviders(port: number): Promise<Mock> {
         return send(200, out.slice(0, limit));
       }
       // Ranking cases: the better name match is listed second (and is farther away).
-      if (/^waterloo public library$/i.test(q)) {
-        return send(200, [hit('Kitchener Public Library', 43.47, -80.53, 'Queen Street North', 'Kitchener'), hit('Waterloo Public Library', 43.456, -80.5, 'Albert Street', 'Waterloo')]);
+      if (/^waterloo mock library$/i.test(q)) {
+        return send(200, [hit('Kitchener Mock Library', 43.47, -80.53, 'Queen Street North', 'Kitchener'), hit('Waterloo Mock Library', 43.456, -80.5, 'Albert Street', 'Waterloo')]);
+      }
+      // A chain with a branch at each end of town; honours the search box, like Nominatim.
+      if (/^(cafes?|mock beans)$/i.test(q)) {
+        const [w, n, e, s] = (u.searchParams.get('viewbox') ?? '-180,90,180,-90').split(',').map(Number);
+        return send(200, [hit('Mock Beans', 43.402, -80.402, 'South Street', 'Kitchener'), hit('Mock Beans', 43.497, -80.528, 'North Street', 'Waterloo')].filter((h) => Number(h.lon) >= w! && Number(h.lon) <= e! && Number(h.lat) <= n! && Number(h.lat) >= s!));
       }
       // A starting point near user 1's home (for origin_name).
       if (/^test campus$/i.test(q)) return send(200, [hit('Test Campus', 43.4745, -80.54, 'Campus Road', 'Waterloo')]);
@@ -323,6 +380,7 @@ export async function startMockProviders(port: number): Promise<Mock> {
     gemini,
     eleven,
     nominatim,
+    valhalla,
     count: (kind) => gemini.filter((x) => x.kind === kind).length,
     stop: () => new Promise((r) => server.close(() => r())),
   };

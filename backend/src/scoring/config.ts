@@ -29,17 +29,34 @@ export type SpeedLimits = {
   carBurstKmh: number | null;
   /** A segment of at least JUMP_MIN_DISTANCE_M faster than this is an impossible jump. */
   jumpKmh: number;
+  /** A location gap (see GAP_SEC) counts only if its average speed is at most this. */
+  gapMaxKmh: number;
+  /** Distance inside any rolling window of BURST_WINDOW_SEC averaging more than this earns nothing. */
+  sustainedMaxKmh: number;
 };
 
 export const SPEED_LIMITS: Record<Exclude<Mode, 'car'>, SpeedLimits> = {
-  walk: { avgMaxKmh: 12, carBurstKmh: 20, jumpKmh: 25 }, // 12 still allows jogging
-  bike: { avgMaxKmh: 30, carBurstKmh: 45, jumpKmh: 70 },
-  scooter: { avgMaxKmh: 28, carBurstKmh: 40, jumpKmh: 60 },
-  transit: { avgMaxKmh: 70, carBurstKmh: null, jumpKmh: 130 },
+  walk: { avgMaxKmh: 12, carBurstKmh: 20, jumpKmh: 25, gapMaxKmh: 7, sustainedMaxKmh: 14 }, // 12 still allows jogging
+  bike: { avgMaxKmh: 30, carBurstKmh: 45, jumpKmh: 70, gapMaxKmh: 25, sustainedMaxKmh: 35 },
+  scooter: { avgMaxKmh: 28, carBurstKmh: 40, jumpKmh: 60, gapMaxKmh: 25, sustainedMaxKmh: 32 },
+  transit: { avgMaxKmh: 70, carBurstKmh: null, jumpKmh: 130, gapMaxKmh: 70, sustainedMaxKmh: 130 },
 };
 
 /** Length of the rolling window used to detect car-like bursts. */
 export const BURST_WINDOW_SEC = 60;
+
+// --- Location gaps and vehicle stretches --------------------------------------
+
+/** More than this between two usable points is a gap (locked phone, tunnel, bad accuracy). Phones normally report every 1-15 s while moving. */
+export const GAP_SEC = 30;
+/** After standing still for at least this long, the next movement is timed from the last fix, not from the start of the wait. (Sooner if that one step is already a full move.) */
+export const WAIT_SPLIT_SEC = 15;
+/** A straight-line speed above carBurstKmh for this long marks a vehicle even when stops pull the 60 s average down. */
+export const VEHICLE_WINDOW_SEC = 15;
+/** Slow bits shorter than this between two vehicle stretches (bus stops, red lights, phone waking up) earn nothing. */
+export const VEHICLE_MERGE_SEC = 180;
+/** The same at the very start or end of a trip: pulling out of or into a stop is part of the ride. */
+export const VEHICLE_EDGE_SEC = 60;
 
 /** A segment must cover at least this much to count as a jump (filters small GPS glitches). */
 export const JUMP_MIN_DISTANCE_M = 500;
@@ -49,8 +66,24 @@ export const JUMP_MIN_DISTANCE_M = 500;
 /** Points with accuracy worse (larger) than this are dropped. */
 export const MAX_ACCURACY_M = 50;
 
-/** Movement smaller than this from the last counted point is treated as GPS jitter. */
+/** Points closer in time than this to the last used one are skipped: at one fix a second, GPS wobble alone looks like speed. */
+export const MIN_STEP_SEC = 4;
+
+/** Movement smaller than this, or than MOVE_ACCURACY x the reported accuracy, from the last counted point is GPS jitter. */
 export const MIN_MOVE_M = 10;
+export const MOVE_ACCURACY = 1.5;
+
+/** A phone lying still wobbles; a person going somewhere gets away. Movement counts only as part of a stretch of at
+ *  most TRAVEL_WINDOW_SEC (or one step between two fixes) that ends this far from where it began ... */
+export const TRAVEL_WINDOW_SEC = 120;
+export const TRAVEL_MIN_M = 30;
+/** ... or this many times the worse reported accuracy of its two ends, if that is more. */
+export const TRAVEL_ACCURACY = 3;
+
+/** Out-and-back GPS spikes: at most this many points ... */
+export const SPIKE_MAX_POINTS = 3;
+/** ... between two good fixes at most this far apart in time are dropped. */
+export const SPIKE_MAX_SEC = 60;
 
 /** Fewer usable points than this flags `too_few_points`. */
 export const MIN_POINTS = 5;
@@ -72,8 +105,14 @@ export const FAR_START_KM = 2;
 /** ... and the previous trip ended less than this long before. */
 export const FAR_START_WINDOW_MIN = 60;
 
-/** Transit trips must start and end within this distance of a GRT stop. */
+/** The ride of a transit trip (its vehicle-speed part) must start and end within this distance of a GRT stop. */
 export const STOP_RADIUS_M = 200;
+/** The same when the ride began or ended unseen in a gap: the planner sends people up to this far to a stop. */
+export const STOP_RADIUS_GAP_M = 800;
+
+/** speed_too_high and car_like_burst look at what is left once vehicle stretches are out, unless less than this share
+ *  of the distance is left. Then the trip was a vehicle ride: both look at all of it, and trust drops. */
+export const HONEST_MIN_SHARE = 0.05;
 
 // --- Confidence penalties (subtracted from 1.0) -------------------------------
 
@@ -122,6 +161,16 @@ export const STREAK_MIN_KM = 0.5;
 
 /** Club progress: walk trips only, verified km x this. */
 export const STEPS_PER_WALK_KM = 1300;
+
+// --- Destination and arrival --------------------------------------------------
+
+/** A usable point this close to the destination means arrived: typical phone error (10-30 m) plus the distance from a building's map pin to its door. */
+export const ARRIVAL_RADIUS_M = 60;
+export const DEST_NAME_MAX = 120;
+
+/** Guest-only simulated trips: allowed length. The start is backdated by this much. */
+export const SIMULATE_MIN_SEC = 30;
+export const SIMULATE_MAX_SEC = 7200;
 
 // --- Input limits ------------------------------------------------------------
 

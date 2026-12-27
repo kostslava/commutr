@@ -1,5 +1,7 @@
 # ElevenLabs live voice agent: full setup guide
 
+> **2026-12-26:** the `X-Demo-User` header no longer exists. The webhook tools act on a separate demo account, and Muta acts as whoever is signed in to the app. Ignore the header steps below.
+
 > **Current design: Muta.** The live agent is **Muta**. The browser gets a signed link from `POST /api/companion/session` and runs Muta's **10 browser (client) tools** inside the app. It was configured by `npm run companion:setup` (see `COMPANION.md`). The current design is in **section 7** and in [`docs/agent-tools.md`](agent-tools.md#muta-browser-tools-current). Sections 1–6 and 8 describe the **original webhook design** (`/api/agent/*`, a Cloudflare tunnel, `AGENT_TOOL_SECRET`), which still exists in the backend but is **not used by the frontend**.
 >
 > ⚠️ **Do not run `npm run agent:setup`.** It updates the same agent ID and overwrites Muta: it renames the agent to "Commutr Mascot", makes it public with only `localhost` allowed, swaps the browser tools back to the 7 webhook tools and replaces Muta's prompt. Voice in the app would then stop working as designed. Don't run `companion:setup` either unless you mean to reconfigure the live agent.

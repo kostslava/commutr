@@ -35,7 +35,7 @@ export async function companionPlan(db:DB,userId:number,body:Record<string,unkno
  if(!found.ok)return {error:{code:found.code,message:found.code==='destination_not_found'?'I couldn’t find that place in KW. Try another name.':'Place search is unavailable. Try again shortly.'},status:503};
  const place=found.candidates[0]!;
  // Resolve once, then compute the same origin/destination as the geometry the app draws.
- const result=await plan(db,userId,{destination:{name:place.display_name.slice(0,120),lat:place.at[0],lng:place.at[1]},origin_lat:origin.at[0],origin_lng:origin.at[1]},{startedAt,budgetMs:COMPANION_PLAN_BUDGET_MS});
+ const result=await plan(db,userId,{destination:{name:place.display_name.slice(0,120),lat:place.at[0],lng:place.at[1]},origin_lat:origin.at[0],origin_lng:origin.at[1]},{startedAt,budgetMs:COMPANION_PLAN_BUDGET_MS,geometry:true});
  if(isPlanError(result))return {error:{code:result.code,message:result.message},status:result.status};
  return {...result,attribution:[...new Set([...result.attribution,...(found.usedSearch||origin.kind==='named'?['Search: © OpenStreetMap contributors (Nominatim)']:[])])],origin:origin.kind,origin_name:origin.name,summary:result.summary.replace(/^(From your current location,|Starting from your current location\.)/i,`From ${origin.name},`),map_origin:{name:origin.name,lat:origin.at[0],lng:origin.at[1]},map_destination:{name:place.display_name,lat:place.at[0],lng:place.at[1]}};
 }

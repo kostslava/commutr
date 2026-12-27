@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { CurrentUserEnv } from '../currentUser.js';
 import type { DB } from '../db.js';
 import { bad, idParam, notFound } from './http.js';
-import { capToDaily, tripPoints } from '../scoring/apply.js';
+import { capToDaily, destinationOf, tripPoints, type DestinationColumns } from '../scoring/apply.js';
 import { torontoDate, torontoDayRangeUtc } from '../time.js';
 import type { Mode } from '../scoring/config.js';
 
@@ -33,7 +33,7 @@ export function evidenceRoutes(db:DB){
   const saved=db.transaction(()=>{
    const current=db.prepare('SELECT status FROM trips WHERE id=? AND user_id=?').get(id,c.get('userId')) as {status:string}|undefined;
    if(current?.status!=='active')return false;
-   db.prepare(`INSERT INTO trip_evidence(trip_id,mime_type,photo) VALUES(?,?,?) ON CONFLICT(trip_id) DO UPDATE SET mime_type=excluded.mime_type,photo=excluded.photo,submitted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run(id,mime,bytes);
+   db.prepare(`INSERT INTO trip_evidence(trip_id,mime_type,photo) VALUES(?,?,?) ON CONFLICT(trip_id) DO UPDATE SET mime_type=excluded.mime_type,photo=excluded.photo,submitted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run(id,mime,Buffer.alloc(0)); // checked, then dropped: nothing reads photos back, so only "a photo was added" is kept
    return true;
   })();
   if(!saved)return c.json({error:{code:'trip_not_active',message:'This trip is already finished.'}},409);
@@ -44,17 +44,18 @@ export function evidenceRoutes(db:DB){
 
 export function finishDemoTrip(db:DB,userId:number,id:number){
  return db.transaction(()=>{
-  const trip=db.prepare('SELECT * FROM trips WHERE id=? AND user_id=?').get(id,userId) as {id:number;mode:Mode;status:string;demo:number;demo_distance:number;started_at:string}|undefined;
+  const trip=db.prepare('SELECT * FROM trips WHERE id=? AND user_id=?').get(id,userId) as {id:number;mode:Mode;status:string;demo:number;demo_distance:number;started_at:string;result:string|null}&DestinationColumns|undefined;
   if(!trip)return {error:{code:'not_found',message:'Trip not found.'},status:404 as const};
-  if(trip.status!=='active')return {error:{code:'trip_not_active',message:'This trip is already finished.'},status:409 as const};
+  if(trip.status!=='active')return {error:{code:'trip_not_active',message:'This trip is already finished.'},result:trip.result?JSON.parse(trip.result) as unknown:null,status:409 as const};
   if(!db.prepare('SELECT trip_id FROM trip_evidence WHERE trip_id=?').get(id))return {error:{code:'evidence_required',message:'Add a photo before finishing the demo trip.'},status:400 as const};
   const ended=new Date().toISOString(),[from,to]=torontoDayRangeUtc(torontoDate(ended));
   const {used}=db.prepare("SELECT COALESCE(SUM(points_awarded),0) AS used FROM trips WHERE user_id=? AND status='finished' AND ended_at>=? AND ended_at<?").get(userId,from,to) as {used:number};
   const raw=tripPoints(trip.demo_distance,trip.mode,1,1),awarded=capToDaily(raw,used);
   db.prepare('UPDATE users SET points=points+? WHERE id=?').run(awarded,userId);
   // A demo never changes real-trip trust, eco score, streaks, or club progress.
-  db.prepare("UPDATE trips SET status='finished',ended_at=?,distance_km=?,points_awarded=?,confidence=NULL,flags='[\"demo_evidence\"]' WHERE id=?").run(ended,trip.demo_distance,awarded,id);
   const user=db.prepare('SELECT points,eco_score FROM users WHERE id=?').get(userId);
-  return {trip:{id,mode:trip.mode,status:'finished',demo:true,distance_km:trip.demo_distance,points_awarded:awarded,flags:['demo_evidence'],capped:awarded<raw},user,evidence_status:'submitted'};
+  const result={trip:{id,mode:trip.mode,status:'finished',demo:true,distance_km:trip.demo_distance,points_awarded:awarded,flags:['demo_evidence'],capped:awarded<raw,destination:destinationOf(trip),arrived:false,simulated:false},user,evidence_status:'submitted'};
+  db.prepare("UPDATE trips SET status='finished',ended_at=?,distance_km=?,points_awarded=?,confidence=NULL,flags='[\"demo_evidence\"]',result=? WHERE id=?").run(ended,trip.demo_distance,awarded,JSON.stringify(result),id);
+  return result;
  })();
 }

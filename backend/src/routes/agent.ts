@@ -1,6 +1,6 @@
 // Tool endpoints for the ElevenLabs live voice agent: /api/agent/*.
-// Mounted behind agentAuth (X-Agent-Secret) and the normal current-user middleware
-// (X-Demo-User, default user 1). See docs/agent-tools.md.
+// Mounted behind agentAuth (X-Agent-Secret), always acting for one demo person in a
+// separate in-memory demo world (see api.ts), never a real account. See docs/agent-tools.md.
 //
 // Every response has `ok` and a short spoken `summary`. Expected refusals (no
 // confirm, can't afford, trip already running, place not found) are 200 with
@@ -119,10 +119,9 @@ export function agentRoutes(db: DB) {
     if (active) return refuse(c, 'trip_already_active', `You already have a ${active.mode} trip going. Finish it first.`, { active_trip_id: active.id });
     const startedAt = new Date().toISOString();
     const { lastInsertRowid } = db.prepare("INSERT INTO trips (user_id, mode, status, started_at) VALUES (?, ?, 'active', ?)").run(userId, mode, startedAt);
-    const tip = mode === 'transit' ? ' Start it at the stop, and keep' : ' Keep';
     return c.json({
       ok: true,
-      summary: `Your ${mode} trip has started.${tip} the Commutr app open so it can record your route.`,
+      summary: `Your ${mode} trip has started. Keep the Commutr app open so it can record your route.`,
       trip: { id: Number(lastInsertRowid), mode, status: 'active', started_at: startedAt },
     });
   });

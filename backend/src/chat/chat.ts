@@ -6,10 +6,12 @@
 //   personal ("my points")       -> Gemini with function-calling tools
 //   general question             -> local FAQ (no API call)
 //   anything else                -> Gemini with tools
-//   Gemini fails / times out     -> canned fallback, source "fallback"
+//   Gemini fails / times out     -> the user's own numbers read directly (fallback.ts), else
+//                                   a reply that says what the chat can do; source "fallback"
 
 import type { DB } from '../db.js';
 import { chatTurn, GeminiUnavailable, suggestionReply } from './gemini.js';
+import { accountReply, FALLBACK_REPLY } from './fallback.js';
 import { isFoodOrPlaceQuestion, isPersonalQuestion } from './intents.js';
 import { matchFaq } from './match.js';
 import { log } from './redact.js';
@@ -27,7 +29,6 @@ export type ChatReply = {
   suggestions: Suggestion[];
 };
 
-export const FALLBACK_REPLY = "I'm having trouble thinking right now. Try asking me about points, rewards, streaks or live buses!";
 export const NO_SPEECH_REPLY = "Sorry, I didn't catch that. Could you try again a little closer to the mic?";
 export const TRANSCRIBE_FAILED_REPLY = "Sorry, I couldn't understand the recording right now. You can type your question instead.";
 
@@ -41,12 +42,17 @@ function noteGeminiFailure(what: string, err: unknown) {
   log.warn(`${what} failed, using the fallback`, err);
 }
 
-/** Text only (no speech): exported so the tests can time the FAQ path on its own. */
-export async function answerText(db: DB, userId: number, message: string): Promise<Omit<ChatReply, 'audio_url' | 'voice' | 'attribution'>> {
+/**
+ * Text only (no speech). `gemini: false`: the caller already tried Gemini, so go straight to
+ * the local answers. `lastResort`: what to say when nothing matches.
+ */
+export async function answerText(db: DB, userId: number, message: string, opts: { gemini?: boolean; lastResort?: string } = {}): Promise<Omit<ChatReply, 'audio_url' | 'voice' | 'attribution'>> {
   const text = message.trim();
+  const useGemini = opts.gemini !== false;
 
   if (isFoodOrPlaceQuestion(text)) {
     const plan = planSuggestions(db, userId);
+    if (!useGemini) return { reply: plan.templateReply, source: 'fallback', suggestions: plan.suggestions };
     try {
       return { reply: await suggestionReply(text, plan.promptSummary), source: 'gemini', suggestions: plan.suggestions };
     } catch (err) {
@@ -60,12 +66,14 @@ export async function answerText(db: DB, userId: number, message: string): Promi
     if (hit) return { reply: hit.entry.answer, source: 'faq', suggestions: [] };
   }
 
-  try {
-    return { reply: await chatTurn(db, userId, text), source: 'gemini', suggestions: [] };
-  } catch (err) {
-    noteGeminiFailure('Gemini chat', err);
-    return { reply: FALLBACK_REPLY, source: 'fallback', suggestions: [] };
+  if (useGemini) {
+    try {
+      return { reply: await chatTurn(db, userId, text), source: 'gemini', suggestions: [] };
+    } catch (err) {
+      noteGeminiFailure('Gemini chat', err);
+    }
   }
+  return { reply: accountReply(db, userId, text) ?? opts.lastResort ?? FALLBACK_REPLY, source: 'fallback', suggestions: [] };
 }
 
 export async function answer(db: DB, userId: number, message: string): Promise<ChatReply> {

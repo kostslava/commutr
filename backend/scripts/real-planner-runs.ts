@@ -10,7 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { startHarness, table } from './lib/harness.js';
+import { authHeaders, startHarness, table } from './lib/harness.js';
 
 const DESTINATIONS = ['Waterloo Public Library', 'Conestoga Mall', 'Kitchener City Hall', 'Waterloo Park', 'Grand River Hospital'];
 const SPACING_MS = 32_000;
@@ -49,7 +49,7 @@ try {
     if (i > 0) await new Promise((r) => setTimeout(r, SPACING_MS));
     const logStart = s.serverLog().length;
     const t0 = performance.now();
-    const res = await fetch(`${s.base}/api/plan`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Demo-User': '1' }, body: JSON.stringify({ destination }) });
+    const res = await fetch(`${s.base}/api/plan`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders(s, 1) }, body: JSON.stringify({ destination }) });
     const ms = Math.round(performance.now() - t0);
     const text = await res.text();
     bodies.push(text);

@@ -1,7 +1,8 @@
 import {Type,type FunctionDeclaration} from '@google/genai';
 import type {DB} from '../db.js';
 import {haversineKm,type LatLng} from '../geo.js';
-import {geocode,rememberPlaces,type Box,type GeoResult} from '../planner/geocode.js';
+import {geocode,type Box,type GeoResult} from '../planner/geocode.js';
+import {rememberShown} from '../planner/shown.js';
 import * as P from '../planner/config.js';
 import {parseDistanceQuery} from './distance.js';
 export const DISCOVER_TOOL:FunctionDeclaration={name:'discover_places',description:'Find real places beyond the preset destinations in Kitchener-Waterloo. Use for boredom, date ideas, somewhere new, food, walks, parks, museums or cafes. Search a category and town, or verify a named place. Suggest only returned places; never invent hours, prices, events or availability.',parameters:{type:Type.OBJECT,properties:{query:{type:Type.STRING,description:'Public place name or category with a KW town, e.g. parks in Waterloo, cafes in Kitchener, museums in Kitchener.'}},required:['query']}};
@@ -80,7 +81,7 @@ export async function discoverPlaces(query:unknown,opts:DiscoverOptions={}){
   }else places.sort((a,b)=>a.route_km!-b.route_km!);
  }
  places=places.slice(0,DISCOVER_RETURN_MAX);
- rememberPlaces(places.map(p=>({name:p.name,lat:p.lat,lng:p.lng,town:p.town})) as GeoResult[]);
+ if(opts.userId!==undefined)rememberShown(opts.userId,places.map(p=>({name:p.name,lat:p.lat,lng:p.lng,town:p.town})) as GeoResult[]);
 
  const summary=summarise(places,{origin,target,mode:want.mode,atMost:want.atMost,close,notes,round:opts.forGemini?(x:number)=>Math.max(0.5,Math.round(x*2)/2):r1});
  const base={ok:true,origin:origin?.kind??null,target_km:target,summary,attribution:'© OpenStreetMap contributors (Nominatim)'};

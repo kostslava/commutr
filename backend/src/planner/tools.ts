@@ -62,23 +62,23 @@ export type ToolCtx = {
   /** The destination already resolved by the server (returned by the first find_destination). */
   preResolved: Place[];
   /** Options computed per place_id; the final answer's numbers come from here. */
-  options: Map<string, PlanOption[]>;
+  options: Map<string, Promise<PlanOption[]>>;
   deadline: number;
   searched: boolean;
 };
 
 const placeJson = (ctx: ToolCtx, p: Place) => ({ place_id: p.id, name: p.safe_name, kind: p.kind, km_away: Math.round(haversineKm(ctx.origin.at, p.at) * 10) / 10 });
 
-export function optionsFor(ctx: ToolCtx, place: Place): PlanOption[] {
+export function optionsFor(ctx: ToolCtx, place: Place): Promise<PlanOption[]> {
   let opts = ctx.options.get(place.id);
   if (!opts) {
-    opts = computeOptions(ctx.origin, place, ctx.status, ctx.live);
+    opts = computeOptions(ctx.origin, place, ctx.status, ctx.live, ctx.deadline - P.FALLBACK_RESERVE_MS / 2);
     ctx.options.set(place.id, opts);
   }
   return opts;
 }
 
-/** What Gemini sees of an option: everything except timestamps. */
+/** What Gemini sees of an option: everything except timestamps and the path (coordinates). */
 export const optionJson = (o: PlanOption) => ({
   mode: o.mode,
   minutes: o.minutes,
@@ -107,7 +107,7 @@ export async function runPlannerTool(ctx: ToolCtx, name: string, args: Record<st
     case 'get_route_options': {
       const place = ctx.book.get(String(args.place_id ?? ''));
       if (!place) return { error: 'unknown place_id; call find_destination first' };
-      const opts = optionsFor(ctx, place);
+      const opts = await optionsFor(ctx, place);
       return { place: place.safe_name, options: opts.map(optionJson), ...(opts.length ? {} : { note: 'No walking, biking or direct bus option.' }) };
     }
     case 'get_live_buses_near': {
@@ -142,7 +142,7 @@ export async function runPlannerTool(ctx: ToolCtx, name: string, args: Record<st
     case 'get_points_estimate': {
       const place = ctx.book.get(String(args.place_id ?? ''));
       if (!place) return { error: 'unknown place_id' };
-      const o = optionsFor(ctx, place).find((x) => x.mode === args.mode);
+      const o = (await optionsFor(ctx, place)).find((x) => x.mode === args.mode);
       if (!o) return { error: `no ${String(args.mode)} option to that place` };
       return { mode: o.mode, points_estimate: o.points_estimate, points_capped: o.points_capped, daily_cap: ctx.status.daily_cap, points_today: ctx.status.points_today };
     }

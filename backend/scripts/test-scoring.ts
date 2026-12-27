@@ -29,8 +29,12 @@ async function main() {
   const { api, db } = h;
 
   try {
-    // Real stops for the transit scenarios
-    const stops = (await (await fetch(h.base + '/api/stops')).json()).stops as { id: string; name: string; lat: number; lng: number }[];
+    // Real stops for the transit scenarios. The server loads them after /health is up, so wait.
+    let stops: { id: string; name: string; lat: number; lng: number }[] = [];
+    for (const until = Date.now() + 60_000; stops.length === 0 && Date.now() < until; ) {
+      stops = (await (await fetch(h.base + '/api/stops')).json()).stops ?? [];
+      if (stops.length === 0) await new Promise((r) => setTimeout(r, 500));
+    }
     if (stops.length === 0) throw new Error('no GRT stops loaded (static GTFS missing?)');
     const nearestStop = (p: LatLng) => stops.reduce((best, s) => (haversineKm(p, [s.lat, s.lng]) < haversineKm(p, [best.lat, best.lng]) ? s : best));
     const stopDistM = (p: LatLng) => Math.round(haversineKm(p, [nearestStop(p).lat, nearestStop(p).lng]) * 1000);
@@ -76,7 +80,7 @@ async function main() {
         pieces: [{ path: [UPTOWN, [43.469, -80.5345]], speed: () => 5, intervalSec: 5, noiseM: 0, accuracy: [5, 5] }],
       },
       {
-        name: 'Walk that is really a car',
+        name: 'Walk with a car ride inside',
         mode: 'walk',
         seed: 6,
         pieces: [

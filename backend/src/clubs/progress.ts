@@ -19,7 +19,8 @@ export type ClubSummary = {
   group_reward: string | null;
 };
 
-export type ClubMember = { user_id: number; name: string; steps_this_week: number; joined_at: string };
+/** Nothing that identifies other people beyond a first name. */
+export type ClubMember = { name: string; steps_this_week: number; is_me: boolean };
 
 type Row = Omit<ClubSummary, 'progress' | 'goal_reached' | 'week_start' | 'is_member'> & { is_member: number };
 
@@ -52,15 +53,22 @@ export function clubSummaries(db: DB, userId: number, clubId?: number): ClubSumm
   }));
 }
 
-export function clubMembers(db: DB, clubId: number): ClubMember[] {
-  return db
+/** What other members see: the first name only, never an email. */
+const firstName = (name: string) => name.trim().split(/[\s@]/)[0] || 'Member';
+
+export function clubMembers(db: DB, clubId: number, viewerId: number): ClubMember[] {
+  const members = db
     .prepare(
-      `SELECT u.id AS user_id, u.name, m.joined_at,
+      `SELECT u.id AS user_id, u.name,
               CASE WHEN m.week_start = ? THEN m.steps_this_week ELSE 0 END AS steps_this_week
        FROM club_members m JOIN users u ON u.id = m.user_id
        WHERE m.club_id = ? ORDER BY steps_this_week DESC, u.name`,
     )
-    .all(torontoWeekStart(), clubId) as ClubMember[];
+    .all(torontoWeekStart(), clubId) as { user_id: number; name: string; steps_this_week: number }[];
+  return members.map((m) => {
+    const is_me = m.user_id === viewerId;
+    return { name: is_me ? m.name : firstName(m.name), steps_this_week: m.steps_this_week, is_me };
+  });
 }
 
 /** The user's own steps this week in each club they belong to, plus the club's progress. */

@@ -7,7 +7,6 @@
   "rewrites": [
     {"source": "/api/:path*", "destination": "https://commutr-backend.onrender.com/api/:path*"},
     {"source": "/health", "destination": "https://commutr-backend.onrender.com/health"},
-    {"source": "/routing/:path*", "destination": "https://valhalla1.openstreetmap.de/:path*"},
-    {"source": "/((?!api(?:/|$)|health(?:/|$)|routing(?:/|$)).*)", "destination": "/index.html"}
+    {"source": "/((?!api(?:/|$)|health(?:/|$)).*)", "destination": "/index.html"}
   ]
 }

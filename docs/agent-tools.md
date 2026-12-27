@@ -23,7 +23,7 @@ Configured on the agent by `npm run companion:setup` (`backend/scripts/companion
 
 - **Spoken confirmation for voice `finish_trip` and `redeem_reward`** (`frontend/src/voiceActions.js`). There is still **no `confirm` parameter**. The first voice call returns `{ ok: false, code: "voice_confirmation_required", summary: "<the question>" }`, for example "$5 Maple Loop Coffee card at Maple Loop Coffee costs 500 points. Should I redeem it?". The action runs only after a **new user transcript** that's a clear yes and a repeated matching call within 2 minutes. A no, an unrelated reply, a changed reward or price, a different active trip or the timeout cancels it. A model-sent `confirm` flag is ignored. Typed Muta, `start_trip` and the on-screen buttons run directly.
 - **Muta's saved prompt** (`MUTA_VOICE_PROMPT` in `backend/src/chat/muta.ts`, applied by `companion:setup` before these changes) still says these tools run directly and that route safety is unavailable. The app adds the confirmation step itself, through a contextual update and the tool response, and `get_route_safety` now returns real ratings. The live agent hasn't been changed.
-- **User:** every call acts as demo user 1 (`X-Demo-User: 1` in `frontend/src/api.js`). The `demo_user` dynamic variable has no effect here.
+- **User:** every call acts as whoever is signed in to the app (a Google user or a guest).
 - **No tunnel, no `AGENT_TOOL_SECRET`:** ElevenLabs sends the tool call to the browser, never to our backend.
 - **Screen updates from results:** `onAgentToolResponse` in the app also reacts to `plan_trip` (show the plan), `redeem_reward` (refresh, open the Wallet), `get_rewards` (open the Shop) and `get_status` (refresh).
 - Tool IDs for these browser tools are kept in the gitignored `backend/data/companion-tools.json` on the machine that ran `companion:setup`. Only that script uses them; running the app doesn't need them.
@@ -51,9 +51,7 @@ For the full click-by-click setup (creating the agent, the system prompt, voice,
 
 Never paste the secret into the agent's prompt, a tool description or a URL.
 
-**Optional: picking the user.** There's no login yet. Without a header, the agent acts as **user 1**, the demo user. To act as another seed user, add the header `X-Demo-User` to every tool. Its value is either:
-- a fixed number, like `2`;
-- or a dynamic variable `{{demo_user}}`, which the frontend passes when it starts the conversation.
+**Which user:** the webhook tools always act on their own in-memory demo account, never on a signed-in user.
 
 ## 2. Make the backend public: Cloudflare quick tunnel
 
@@ -77,7 +75,7 @@ ElevenLabs can't reach `localhost`, so it needs a public HTTPS URL. A Cloudflare
 ## 3. Tool settings shared by all tools
 
 - **Response timeout:** 15 seconds. `plan_trip` can take up to about 8 s; the others answer at once.
-- **Request headers:** `X-Agent-Secret`, as above (and `X-Demo-User` if used).
+- **Request headers:** `X-Agent-Secret`, as above.
 - **Body content type** for POST tools: JSON.
 - **Every response has `ok` and a `summary`.** The agent should say the `summary`, or base its answer on it.
   - With `ok: false`, the `summary` says why (for example, it's asking the user to confirm) and `code` names the reason.

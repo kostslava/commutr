@@ -94,7 +94,7 @@ async function main() {
     const club1 = (await api(210, 'GET', '/api/clubs/1')).json;
     db.prepare('INSERT INTO club_members (club_id, user_id, joined_at, steps_this_week, week_start) VALUES (1, 210, ?, 9999, ?)').run(new Date().toISOString(), lastWeek);
     const club1b = (await api(210, 'GET', '/api/clubs/1')).json;
-    check(c, "last week's 9999 steps don't count (read)", club1b.steps_this_week === club1.steps_this_week && club1b.members.find((m: any) => m.user_id === 210)?.steps_this_week === 0, `total ${club1.steps_this_week} -> ${club1b.steps_this_week}`);
+    check(c, "last week's 9999 steps don't count (read)", club1b.steps_this_week === club1.steps_this_week && club1b.members.find((m: any) => m.is_me)?.steps_this_week === 0, `total ${club1.steps_this_week} -> ${club1b.steps_this_week}`);
     const me210 = (await api(210, 'GET', '/api/me')).json;
     check(c, '/me shows my_steps_this_week 0', me210.clubs.find((x: any) => x.id === 1)?.my_steps_this_week === 0);
     const walk = await runTrip(api, 210, 'walk', 1, [{ path: [UW, LAURIER, UPTOWN], speed: walking(), ...phone }]);

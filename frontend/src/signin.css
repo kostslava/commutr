@@ -1,0 +1,40 @@
+.signin{position:relative;isolation:isolate;min-height:100dvh;padding-bottom:0;background:#fff9ee;--scene:2}
+.signin main.signin-main{box-sizing:border-box;min-height:100dvh;max-width:430px;margin:0 auto;padding:calc(26px + env(safe-area-inset-top)) 26px calc(22px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;text-align:center}
+.signin .scene-panorama{opacity:.5}
+.signin-logo{display:block;width:min(290px,82%);height:auto;mix-blend-mode:multiply}
+.signin-muta{width:150px;height:150px;margin:10px 0 2px}.signin-muta .mascot-art{width:150px}
+.signin h1{font-size:32px;line-height:1.08;margin:0;text-wrap:balance;outline:none}
+.signin-lede{font-size:16px;font-weight:700;line-height:1.45;margin:10px 0 0;max-width:33ch;color:#29513a;text-wrap:pretty}
+.signin-notice{margin:18px 0 0;padding:11px 14px;border:1.5px solid #a9bd85;border-radius:14px;background:#f3f7e0;font-size:14px;font-weight:700;line-height:1.4}
+.signin-actions{width:100%;max-width:320px;margin-top:24px;display:flex;flex-direction:column}
+.experience .signin-demo{width:100%;min-height:58px;font-size:22px;padding:12px 20px}
+.signin-hint{margin:10px 0 0;font-size:13px;font-weight:700;color:#3b5f45}
+.signin-actions .inline-error{margin:12px 0 0;font-size:14px;font-weight:700;text-align:left}
+.signin-google{min-height:44px;margin-top:18px;position:relative}
+.signin-google-button{min-height:44px;display:flex;justify-content:center;color-scheme:light}.signin-google-button.is-busy{opacity:.5}
+.signin-quiet{margin:0;font-size:13px;font-weight:700;color:#3b5f45;line-height:44px}.signin-google-button+.signin-quiet{position:absolute;inset:0}
+.signin-google-button+.signin-quiet[role=status]{position:static;line-height:1.4;margin-top:6px}
+.signin-quiet button{padding:0 2px;font-weight:900;text-decoration:underline;text-underline-offset:3px;min-height:44px}
+.signin-test{margin-top:18px;padding:12px;border:1.5px dashed #6e8a62;border-radius:16px;background:#fffdf1c9;text-align:left}
+.signin-test label{display:block;font-size:12px;font-weight:800;margin-bottom:8px}.signin-test>div{display:flex;gap:8px}
+.signin-test input{flex:1;min-width:0;min-height:44px;border:1.5px solid var(--ink);border-radius:12px;background:#fffdf1;padding:0 12px;font-size:16px;color:var(--ink)}
+.signin-test button{min-height:44px;padding:0 14px;border-radius:12px;background:#e2eccf;border:1.5px solid var(--ink);font-weight:800;font-size:14px;white-space:nowrap}
+.signin-small{margin:26px 0 0;max-width:44ch;font-size:12px;font-weight:700;line-height:1.5;color:#29513a;text-wrap:pretty}
+.signin-back{align-self:flex-start;display:flex;align-items:center;gap:6px;min-height:44px;margin:0 0 auto;font-size:14px;font-weight:800}
+.signin-back~.signin-small{margin-bottom:auto}
+.signin-waking{gap:0}.signin-progress{width:180px;height:8px;margin-top:22px;border-radius:8px;background:#dce7cb;overflow:hidden}
+.signin-progress i{display:block;width:40%;height:100%;border-radius:8px;background:#306d48;animation:signin-progress 1.6s ease-in-out infinite alternate}
+.signin-retry{margin-top:20px;min-height:44px;padding:0 20px;border:1.5px solid var(--ink);border-radius:14px;background:#fffdf1;font-weight:800;font-size:15px}
+@keyframes signin-progress{from{transform:translateX(0)}to{transform:translateX(150%)}}
+@media(max-width:350px){.signin main.signin-main{padding-left:18px;padding-right:18px}.signin h1{font-size:28px}.signin-lede{font-size:15px}}
+@media(max-height:700px){.signin-muta,.signin-muta .mascot-art{width:104px;height:104px}.signin-actions{margin-top:18px}.signin-small{margin-top:18px}}
+@media(prefers-reduced-motion:reduce){.signin-progress i{animation:none;width:100%;opacity:.5}}
+.signin-hint,.signin-notice{text-wrap:balance}
+.signin-main:before{content:'';flex:0 1 7dvh}.signin-main>.signin-small{margin-top:auto;padding-top:22px}.signin-waking:before{flex-basis:22dvh}
+.signin-back{margin-bottom:12px}.signin-back~.signin-small{margin-bottom:0}
+.signin-waiting{margin:18px 0 0;padding:12px 14px;border-radius:14px;background:#fffdf1c9;border:1.5px solid #a9bd85;font-size:13px;font-weight:700;line-height:1.4;color:#29513a}.signin-waiting strong{display:block;font-size:14px;color:var(--ink)}
+.is-framed h1,.is-framed .signin-lede{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+.is-framed .signin-muta,.is-framed .signin-muta .mascot-art{width:210px;height:210px}.is-framed .signin-muta{margin-top:34px}
+@media(max-height:560px){.signin-main:before{display:none}.signin-muta{display:none}.signin-logo{width:180px}.signin h1{margin-top:14px;font-size:26px}}
+.signin-small .privacy-link{display:inline-block;padding:10px 4px;margin:-10px -4px;font-weight:900;text-decoration:underline;text-underline-offset:3px}
+.preview-about small .privacy-link{display:inline;min-height:0;margin:0;font-size:inherit}

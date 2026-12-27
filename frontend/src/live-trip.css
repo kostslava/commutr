@@ -1,0 +1,104 @@
+/* Live trip: map card, banner and arrival. Loaded after style.css. */
+/* RouteMap keeps --map-top and --map-card equal to the real heights. */
+.experience .route-map .map-trip{display:flex;flex-direction:column;padding:11px 12px 12px;bottom:22px;max-height:calc(100% - var(--map-top,120px) - 200px);min-height:96px;outline:none}
+.experience .route-map.on-trip .map-trip{max-height:calc(100% - var(--map-top,60px) - 160px)}
+.experience .route-map .map-trip:focus-visible{outline:3px solid #6f9c27;outline-offset:2px}
+.route-map .trip-body{min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin}
+.route-map .trip-title{gap:8px}.route-map .trip-title>div{min-width:0}.experience .route-map .trip-title h2{font-size:19px;overflow-wrap:anywhere}
+.route-map .map-trip .trip-title p{margin-top:2px;font-size:12px;line-height:1.3;color:#486339}
+.route-map .trip-points{flex-shrink:0;font-size:22px;line-height:1}
+.route-map .trip-title .trip-details-toggle{flex-shrink:0;width:44px;min-height:44px;margin:-4px 0 -4px -8px;padding:0;display:grid;place-items:center;border:0}
+.trip-title .trip-details-toggle svg{transition:transform .2s}.trip-title .trip-details-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+.route-map .map-trip .trip-line{margin:5px 0 0;font-size:12px;line-height:1.35;font-weight:700;color:#486339}
+.route-map .map-trip .trip-problem{margin:7px 0 0;padding:8px 10px;border-radius:11px;background:#fff3e3;font-size:12px;line-height:1.4;font-weight:700;color:#7a3320}
+.experience .route-map .trip-actions{flex-shrink:0;margin-top:9px}
+.experience .route-map .trip-actions .primary{min-width:0;min-height:46px;gap:8px;padding:7px 13px}
+.experience .route-map .trip-actions .primary:disabled{opacity:.6;box-shadow:none}
+.trip-second{flex-shrink:0;min-height:46px;padding:0 13px;border:2px solid var(--ink);border-radius:16px;background:#fffdf1;font:15px 'Lilita One'}
+.trip-second:only-child{flex:1}
+.route-map .trip-actions button{white-space:nowrap}
+@media(max-width:350px){.experience .route-map .trip-actions .primary{font-size:16px;padding:7px 10px;gap:5px}.trip-second{padding:0 9px;font-size:14px}}
+.experience .route-map .trip-actions.stacked{flex-wrap:wrap}.trip-actions.stacked .primary{flex:1 1 100%!important;font-size:16px!important}.trip-actions.stacked .trip-second{flex:1}
+.experience .route-map .trip-actions.stacked .primary{white-space:normal;text-align:left;line-height:1.15}.route-map .trip-actions .primary svg{flex-shrink:0}
+.route-map .map-trip .trip-description{max-height:none;overflow:visible}.route-map .map-trip .trip-description p{font-size:12px}
+.route-map .map-controls{left:12px;right:auto;top:calc(var(--map-top,120px) + 24px)}
+.route-map .map-controls button{width:44px;height:44px}
+.route-map .map-controls .nudge{background:#b7d96c}
+.experience .route-map .map-search{gap:9px;min-height:50px;padding:2px 4px 2px 13px}
+.route-map .map-search>svg{flex-shrink:0}
+.route-map .map-search>button{min-width:44px;min-height:44px;display:grid;place-items:center}
+.route-map .map-search input{min-height:44px;outline:none;text-overflow:ellipsis}.route-map .map-search input::placeholder{color:#486339;opacity:1}
+.route-map .map-search:focus-within{outline:3px solid #6f9c27;outline-offset:2px}
+.route-map .map-modes{margin-top:8px}
+.route-map .place-results{max-height:min(290px,calc(100dvh - 300px))}
+.route-map .place-results button{min-height:46px}.route-map .place-results button>span{min-width:0;overflow-wrap:anywhere}
+.route-map .place-results button small{padding:1px 0 0;font-size:11px;font-weight:700;color:#486339}
+.route-map .place-results>small{font-size:11px;color:#486339}.place-results p{margin:0;padding:13px 12px;font-size:13px;font-weight:700}
+.route-map .place-results .search-row{background:#edf3d9}
+.route-map .demo-trip-toggle{min-height:44px;font-size:12px}.route-map .demo-trip-toggle input{width:20px;height:20px}
+.route-map .add-evidence{min-height:44px;font-size:13px}
+/* Keep the map credit clear of the rounded corner. */
+.route-map .leaflet-bottom.leaflet-right{right:18px;bottom:1px}.route-map .leaflet-control-attribution{border-radius:7px 7px 0 0}
+.is-explore:has(.place-results) .companion-peek{opacity:0;pointer-events:none}
+.route-map:has(.place-results) .map-trip,.route-map:has(.place-results) .map-controls{visibility:hidden}
+/* Short screens give the map the space; pinch and double tap still zoom. */
+@media(max-height:780px){.route-map .map-controls button:not(:last-child){display:none}.experience .route-map .map-trip{max-height:calc(100% - var(--map-top,120px) - 124px)}.experience .route-map.on-trip .map-trip{max-height:calc(100% - var(--map-top,60px) - 124px)}}
+@media(max-height:700px){.experience.is-explore .route-map{height:calc(100dvh - 218px)}.experience.is-explore main{padding-bottom:86px}.experience .route-map .map-trip{bottom:18px}}
+/* Sideways phones: the map takes the screen and the card sits beside it. */
+@media(max-height:500px) and (orientation:landscape){
+.experience.is-explore .animated-header{position:absolute;visibility:hidden;pointer-events:none}
+.experience.is-explore main{max-width:none;padding-top:10px;padding-bottom:0}
+.experience.is-explore .route-map{height:calc(100dvh - 80px);min-height:220px}
+.experience .route-map .map-top{right:auto;width:min(380px,calc(54% - 30px))}
+.experience .route-map .map-trip,.experience .route-map.on-trip .map-trip{left:auto;right:10px;top:10px;bottom:auto;width:min(310px,46%);min-height:0;max-height:calc(100% - 126px)}
+.route-map .leaflet-control-container .leaflet-bottom{left:18px;right:auto}
+.route-map .place-results{max-height:calc(100dvh - 170px)}
+.is-explore .companion-peek{bottom:72px}
+.experience .route-map .trip-actions .primary{font-size:16px;padding:7px 10px;gap:5px}.trip-second{padding:0 9px;font-size:14px}
+.route-map .trip-actions:has(.trip-second) .primary svg{display:none}
+}
+@media(max-height:500px) and (min-width:660px){.experience .route-map .map-trip,.experience .route-map.on-trip .map-trip{max-height:calc(100% - 32px)}}
+.trip-banner{display:flex;align-items:center;gap:10px;width:fit-content;max-width:100%;padding:8px 14px 8px 12px;border:2px solid var(--ink);border-radius:18px;background:#fffdf1;box-shadow:2px 3px 0 var(--ink)}
+.trip-banner svg{flex-shrink:0}.trip-banner>span{min-width:0}
+.trip-banner strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 17px/1.15 'Lilita One'}
+.trip-banner small{display:block;margin-top:2px;font-size:11px;font-weight:800;color:#486339}
+.trip-banner i{flex-shrink:0;width:11px;height:11px;border-radius:50%;background:#8d9a80}
+.trip-banner.recording i{background:#c2452d;animation:live-pulse 1.6s ease-in-out infinite}
+.trip-banner.waiting i,.trip-banner.offline i{background:#d99a2b}
+.route-map.on-trip .map-controls{top:84px}
+.you-dot{filter:drop-shadow(0 1px 3px #063c2888)}
+@keyframes live-pulse{50%{opacity:.35}}
+
+.experience .arrival-backdrop{padding:16px}
+.arrival-backdrop .arrival{width:min(370px,100%);max-height:calc(100dvh - 32px);padding:0;overflow:hidden auto;text-align:center;background:#fffbed}
+.arrival:focus{outline:none}
+.arrival-hero{position:relative;height:168px;overflow:hidden;background:#e3edcb;border-bottom:3px solid var(--ink)}
+.arrival-there .arrival-hero{background:#b7d96c}
+.arrival-there .arrival-hero:before{content:'';position:absolute;left:50%;top:62%;width:560px;height:560px;margin:-280px;border-radius:50%;background:repeating-conic-gradient(#c9e58b 0 12deg,transparent 0 24deg);animation:arrival-rays 26s linear infinite}
+.arrival-mascot{position:absolute;left:50%;bottom:-14px;width:164px;margin-left:-82px}
+.arrival-mascot .mascot-art{width:164px}
+.arrival-there .arrival-mascot{animation:arrival-hop .75s cubic-bezier(.2,.9,.3,1.3) both}
+.arrival-body{position:relative;padding:16px 22px 22px}
+.modal.arrival .arrival-body h2{margin:0;font-size:32px;line-height:1.1}
+.arrival-kind{display:inline-block;margin-bottom:8px;padding:4px 11px;border:1.5px solid var(--ink);border-radius:20px;background:#fff3c4;font-size:12px;font-weight:800}
+.modal.arrival .arrival-place{display:flex;align-items:center;justify-content:center;gap:5px;margin:6px 0 0;font-size:14px;line-height:1.35}
+.arrival-place svg{flex-shrink:0}
+.modal.arrival .arrival-points{margin:12px 0 0;font:400 20px 'Lilita One';color:var(--ink);line-height:1}
+.arrival-points strong{font-size:58px;font-weight:400;font-variant-numeric:tabular-nums}
+.arrival-there .arrival-points{animation:arrival-pop .5s .3s cubic-bezier(.2,.9,.3,1.4) both}
+.modal.arrival .arrival-reason{margin:10px 0 0;padding:10px 12px;border-radius:13px;background:#edf3d9;font-size:13px;line-height:1.45}
+.arrival-facts{display:flex;justify-content:center;gap:8px;margin:16px 0 0;padding:0;list-style:none}
+.arrival-facts li{flex:1;min-width:0;padding:10px 4px;border:2px solid #cbd6bd;border-radius:15px;font-size:12px;font-weight:700;color:#476449}
+.arrival-facts strong{display:block;margin-top:3px;font:400 17px 'Lilita One';color:var(--ink)}
+.modal.arrival .primary{width:100%;margin-top:17px;padding:10px 17px}
+.arrival-more{min-height:44px;margin:7px 0 -10px;font-size:13px;font-weight:800;text-decoration:underline;text-underline-offset:4px}
+.arrival-confetti{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none}
+.arrival-confetti i{position:absolute;top:-16px;width:9px;height:14px;border-radius:2px;opacity:0;animation:arrival-fall 2.4s cubic-bezier(.25,.4,.6,1) both}
+.arrival-confetti .round{width:10px;height:10px;border-radius:50%}
+@keyframes arrival-fall{0%{opacity:0;transform:translate(0,0)}8%{opacity:1}80%{opacity:1}100%{opacity:0;transform:translate(var(--drift),540px) rotate(var(--turn))}}
+@keyframes arrival-hop{0%{transform:translateY(130px)}100%{transform:none}}
+@keyframes arrival-pop{0%{opacity:0;transform:scale(.6)}100%{opacity:1;transform:none}}
+@keyframes arrival-rays{to{transform:rotate(360deg)}}
+@media(max-height:700px){.arrival-hero{height:128px}.arrival-mascot,.arrival-mascot .mascot-art{width:128px}.arrival-mascot{margin-left:-64px}.arrival-points strong{font-size:46px}}
+@media(max-height:500px){.arrival-hero{height:96px}.arrival-mascot,.arrival-mascot .mascot-art{width:100px}.arrival-mascot{margin-left:-50px}}
+@media(prefers-reduced-motion:reduce){.arrival-confetti{display:none}.arrival *,.arrival-there .arrival-hero:before,.trip-banner i{animation:none!important}}

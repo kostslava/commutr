@@ -8,11 +8,16 @@ import { fileURLToPath } from 'node:url';
 import * as P from './config.js';
 
 /** `town` is the city or town from the address (for checks and printing), when known. */
-export type GeoResult = { name: string; lat: number; lng: number; town?: string | null };
+/** `stop`: a transit stop or station. `area`: the outline of a district, not a place to arrive at. */
+export type GeoResult = { name: string; lat: number; lng: number; town?: string | null; stop?: boolean; area?: boolean };
 
 const CACHE_FILE = process.env.GEOCODE_CACHE_FILE || fileURLToPath(new URL('../../data/geocode-cache.json', import.meta.url));
 
 /** `expires` (ms): 24 h for normal searches, 30 days for warmed places. Older entries without it count as 24 h. */
+/**
+ * Shared by everyone, so an entry must only depend on its key: the text searched for (and
+ * the box, when there is one), never on who asked or where they were. See shown.ts.
+ */
 type CacheEntry = { at: number; expires?: number; results: GeoResult[] };
 const expiresAt = (e: CacheEntry) => e.expires ?? e.at + P.GEOCODE_CACHE_MS;
 let cache: Record<string, CacheEntry> = load();
@@ -84,9 +89,9 @@ export type GeocodeOutcome = { ok: true; results: GeoResult[]; cached: boolean }
  */
 /** A search box (degrees). Must lie inside P.KW_VIEWBOX; results outside the KW area are dropped regardless. */
 export type Box = { west: number; north: number; east: number; south: number };
-/** Search options for callers other than the planner. The defaults are the planner's: 3 results, the whole KW box. */
+/** Search options for callers other than the planner. The defaults are the planner's: 10 results (it keeps the best 3 for this start), the whole KW box. */
 export type SearchOptions = { limit?: number; box?: Box };
-const DEFAULT_LIMIT = 3;
+const DEFAULT_LIMIT = 10;
 
 async function search(query: string, timeoutMs: number, background = false, opts: SearchOptions = {}): Promise<{ ok: true; results: GeoResult[]; outside: number } | { ok: false; reason: 'timeout' | 'error' | 'no_time' }> {
   let waitMs = 0;
@@ -116,9 +121,16 @@ async function search(query: string, timeoutMs: number, background = false, opts
   try {
     const res = await fetch(url, { headers: { 'User-Agent': P.NOMINATIM_USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs - waitMs) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { lat: string; lon: string; name?: string; display_name?: string; address?: Record<string, string> }[];
+    const body = (await res.json()) as { lat: string; lon: string; name?: string; display_name?: string; address?: Record<string, string>; category?: string; type?: string }[];
     const results = body
-      .map((r) => ({ name: shortName(r), lat: Number(r.lat), lng: Number(r.lon), town: townOf(r.address) }))
+      .map((r) => ({
+        name: shortName(r),
+        lat: Number(r.lat),
+        lng: Number(r.lon),
+        town: townOf(r.address),
+        ...(r.category === 'railway' || r.type === 'bus_stop' || r.type === 'bus_station' || r.category === 'public_transport' ? { stop: true } : {}),
+        ...(r.category === 'boundary' || r.category === 'place' ? { area: true } : {}),
+      }))
       .filter((r) => r.name && Number.isFinite(r.lat) && Number.isFinite(r.lng));
     // bounded=1 should already do this; drop anything outside the KW area regardless.
     const inside = results.filter((r) => P.inKwArea(r.lat, r.lng));
@@ -148,31 +160,9 @@ export async function geocode(query: string, timeoutMs: number, opts: SearchOpti
  */
 function searchKey(query: string, opts: SearchOptions): string {
   const key = normalise(query);
-  const limit = opts.limit ?? DEFAULT_LIMIT;
-  if (limit === DEFAULT_LIMIT && !opts.box) return key;
+  if (opts.limit === undefined && !opts.box) return key;
   const b = opts.box;
-  return `${key}|limit=${limit}` + (b ? `|box=${b.west},${b.north},${b.east},${b.south}` : '');
-}
-
-/**
- * Remember places a search showed the user under their own names (24 h, the normal
- * expiry), so a later plan for the same name resolves to the same place with no new
- * request. Never replaces a fresh entry (a warmed place keeps its checked result).
- */
-export function rememberPlaces(places: GeoResult[]) {
-  let changed = false;
-  for (const p of places) {
-    const keys = new Set([normalise(p.name)]);
-    const first = p.name.split(', ')[0]!.trim();
-    // The short name too ("Victoria Park"), when it is specific enough (two words or more).
-    if (first.split(/\s+/).length >= 2) keys.add(normalise(first));
-    for (const k of keys) {
-      if (hasFreshCache(k)) continue;
-      cache[k] = { at: Date.now(), results: [p] };
-      changed = true;
-    }
-  }
-  if (changed) save();
+  return `${key}|limit=${opts.limit ?? DEFAULT_LIMIT}` + (b ? `|box=${b.west},${b.north},${b.east},${b.south}` : '');
 }
 
 /** Fresh search for npm run geocode:warm (no cache read). Same slot and User-Agent rules. */

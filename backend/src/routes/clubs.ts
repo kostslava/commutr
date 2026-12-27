@@ -14,7 +14,8 @@ export function clubRoutes(db: DB) {
     const clubId = idParam(c);
     const club = clubId === null ? undefined : clubSummaries(db, c.get('userId'), clubId)[0];
     if (!club) return notFound(c, 'club', c.req.param('id'));
-    return c.json({ ...club, members: clubMembers(db, club.id) });
+    // Who is in a club is for its members only.
+    return c.json({ ...club, members: club.is_member ? clubMembers(db, club.id, c.get('userId')) : [] });
   });
 
   // Join: idempotent. A new member starts at 0 steps this week (earlier walks don't count).

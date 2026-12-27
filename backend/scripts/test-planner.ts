@@ -16,7 +16,8 @@ import { BUILDERS_CLUB } from '../src/demoPlaces.js';
 import { COMPANION_PLAN_BUDGET_MS, DEFAULT_WAIT_MIN, NOMINATIM_MIN_INTERVAL_MS, PLAN_BUDGET_MS } from '../src/planner/config.js';
 import { DAILY_POINTS_CAP, MODE_RATES } from '../src/scoring/config.js';
 import { cycling, phone, track } from './lib/gps.js';
-import { addUser, BACKEND, startHarness, table, type Harness } from './lib/harness.js';
+import { addUser, authHeaders, BACKEND, startHarness, table, type Harness, testPort } from './lib/harness.js';
+import { startPlannerServer } from './lib/planner-server.js';
 import { startMockProviders, TEST_GRT, type Mock } from './lib/mock-providers.js';
 
 // ---------------------------------------------------------------------------
@@ -54,6 +55,9 @@ function plannerEnv(name: string, mockUrl: string, extra: Record<string, string>
     GEMINI_BASE_URL: mockUrl,
     GEMINI_API_KEY: FAKE_GEMINI_KEY,
     NOMINATIM_BASE_URL: mockUrl,
+    VALHALLA_BASE_URL: mockUrl,
+    STREET_PER_SECOND: '100',
+    STREET_BURST: '1000',
     GRT_STATIC_URLS: `${mockUrl}/grt/staticfeeds/1`,
     GRT_VEHICLES_URLS: `${mockUrl}/grt/vehiclepositions/1`,
     GRT_TRIPUPDATES_URLS: `${mockUrl}/grt/tripupdates/1`,
@@ -62,11 +66,14 @@ function plannerEnv(name: string, mockUrl: string, extra: Record<string, string>
   };
 }
 
+/** The agent tools take a user from X-Test-User (see planner-server.ts); everything else needs a session. */
+const signIn = (h: Harness, path: string, user?: number) => (!user ? {} : path.startsWith('/api/agent') ? { 'X-Test-User': String(user) } : authHeaders(h, user));
+
 async function call(h: Harness, method: string, path: string, opts: { user?: number; body?: unknown; headers?: Record<string, string> } = {}) {
   const t0 = performance.now();
   const res = await fetch(h.base + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(opts.user ? { 'X-Demo-User': String(opts.user) } : {}), ...opts.headers },
+    headers: { 'Content-Type': 'application/json', ...signIn(h, path, opts.user), ...opts.headers },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
   const text = await res.text();
@@ -99,9 +106,9 @@ function pointsToday(h: Harness, userId: number): number {
 }
 
 /** Expected estimate straight from the scoring rules: km x rate x 1.0 x trust, rounded, then today's cap. */
-function expectedPoints(h: Harness, userId: number, mode: keyof typeof MODE_RATES, km: number) {
+function expectedPoints(h: Harness, userId: number, mode: keyof typeof MODE_RATES, km: number, walkKm = 0) {
   const { trust_multiplier } = h.db.prepare('SELECT trust_multiplier FROM users WHERE id = ?').get(userId) as { trust_multiplier: number };
-  const raw = Math.round(km * MODE_RATES[mode] * 1.0 * trust_multiplier);
+  const raw = Math.round(((km - walkKm) * MODE_RATES[mode] + walkKm * MODE_RATES.walk) * 1.0 * trust_multiplier);
   return Math.min(raw, Math.max(0, DAILY_POINTS_CAP - pointsToday(h, userId)));
 }
 
@@ -113,7 +120,7 @@ const planRequests = (mock: Mock) => mock.gemini.filter((g) => g.kind === 'plan'
 // ---------------------------------------------------------------------------
 
 async function mocked() {
-  const mock = await startMockProviders(8789);
+  const mock = await startMockProviders(testPort(8789));
   // The plan cache is off on main and second (tests repeat destinations); it's tested on its own server.
   const mainEnv = plannerEnv('main', mock.url, { PLAN_CACHE_OFF: '1' });
   // Geocode cache as npm run geocode:warm leaves it: a warmed place (30-day expiry, written
@@ -127,11 +134,11 @@ async function mocked() {
       'test warm origin': { at: Date.now() - day, expires: Date.now() + 29 * day, results: [{ name: 'Test Warm Origin, Origin Street, Waterloo', lat: 43.475, lng: -80.539 }] },
     }),
   );
-  const main = await startHarness({ dbName: 'test-planner.db', port: 8781, env: mainEnv });
+  const main = await startPlannerServer({ dbName: 'test-planner.db', port: 8781, env: mainEnv });
   let prod: Harness | undefined;
-  const cacheSrv = await startHarness({ dbName: 'test-planner-cache.db', port: 8784, env: plannerEnv('cache', mock.url) });
+  const cacheSrv = await startPlannerServer({ dbName: 'test-planner-cache.db', port: 8784, env: plannerEnv('cache', mock.url) });
   // No agent secret, real (x1) Gemini ceilings, trip-updates feed unreachable.
-  const second = await startHarness({
+  const second = await startPlannerServer({
     dbName: 'test-planner-2.db',
     port: 8782,
     env: plannerEnv('second', mock.url, { AGENT_TOOL_SECRET: '', CHAT_CEILING_MULTIPLIER: '1', GRT_TRIPUPDATES_URLS: `${mock.url}/grt/tripupdates/missing`, PLAN_CACHE_OFF: '1' }),
@@ -175,14 +182,14 @@ async function mocked() {
     // --- Points estimates match the scoring formula -------------------------------------
     c = 'points estimates';
     for (const o of happy?.options ?? []) {
-      const exp = expectedPoints(main, 1, o.mode, o.points_km);
+      const exp = expectedPoints(main, 1, o.mode, o.points_km, o.walk_km);
       check(c, `user 1 ${o.mode}: km x rate x trust, capped`, o.points_estimate === exp, `${o.points_km} km -> ${o.points_estimate}, expected ${exp}`);
     }
-    check(c, 'transit points are for the ride only (track from the stop)', tr && tr.points_km < tr.km, `${tr?.points_km} of ${tr?.km} km`);
+    check(c, 'transit points cover the whole trip, walks to and from the bus at the walking rate', tr && tr.points_km === tr.km && tr.walk_km > 0 && tr.walk_km < tr.km, `${tr?.walk_km} of ${tr?.km} km walked`);
     // Low trust and near the daily cap.
     userWithHome(main, 7501, 'Low trust', { trust_multiplier: 0.7 });
     userWithHome(main, 7502, 'Near cap');
-    const ended = new Date(Date.now() - 3600_000).toISOString();
+    const ended = new Date(Date.now() - 1000).toISOString(); // an hour ago is yesterday just after midnight
     main.db
       .prepare("INSERT INTO trips (user_id, mode, status, started_at, ended_at, distance_km, confidence, points_awarded, flags) VALUES (7502, 'walk', 'finished', ?, ?, 19, 1, 190, '[]')")
       .run(new Date(Date.now() - 7200_000).toISOString(), ended);
@@ -190,7 +197,7 @@ async function mocked() {
     for (const uid of [7501, 7502]) {
       const p = await planCall(main, uid, given);
       for (const o of p.json?.options ?? []) {
-        const exp = expectedPoints(main, uid, o.mode, o.points_km);
+        const exp = expectedPoints(main, uid, o.mode, o.points_km, o.walk_km);
         check(c, `user ${uid === 7501 ? 'trust 0.7' : 'with 190 today'} ${o.mode}`, o.points_estimate === exp, `${o.points_estimate} vs ${exp}`);
       }
       if (uid === 7502) check(c, 'daily cap flagged', (p.json?.options ?? []).every((o: any) => o.points_estimate <= 10) && p.json?.options?.some((o: any) => o.points_capped));
@@ -315,7 +322,7 @@ async function mocked() {
     check(c, `no coordinates in any Gemini request (${planRequests(mock).length} checked)`, coordLike.length === 0, coordLike.slice(0, 3).join(' '));
     check(c, 'no origin coordinates (even rounded)', !['43.4762', '80.5371', '43.476', '80.537', '43.4701', '80.5302'].some((x) => allPlanRaw.includes(x)));
     check(c, 'no user name or email', !users.some((u) => allPlanRaw.includes(u.name) || allPlanRaw.includes(u.email)), u1.name);
-    check(c, 'no user id fields', !/user_?id|X-Demo-User/i.test(allPlanRaw));
+    check(c, 'no user id fields', !/user_?id|X-Test-User|commutr_session/i.test(allPlanRaw));
     check(c, 'Nominatim gets only the search text', mock.nominatim.length > 0 && mock.nominatim.every((n) => !/43\.47|80\.53|43\.46|80\.52/.test(n.url) && !/lat=|lon=/.test(n.url)), mock.nominatim.map((n) => n.q).join(' | '));
     check(c, 'Nominatim: User-Agent, KW box, bounded', mock.nominatim.every((n) => n.userAgent === 'Commutr/0.1 (hackathon demo)' && n.url.includes('bounded=1') && n.url.includes('viewbox=')));
     check(c, 'Nominatim results are cached', mock.nominatim.filter((n) => n.q === 'Test Library').length === 1, String(mock.nominatim.filter((n) => n.q === 'Test Library').length));
@@ -395,16 +402,16 @@ async function mocked() {
     c = 'destination choice';
     userWithHome(main, 7710, 'Ranking');
     mock.state.gemini = 'error';
-    r = await planCall(main, 7710, { destination: 'Waterloo Public Library' });
-    check(c, 'computed: "Waterloo Public Library" beats the nearer, first-listed Kitchener one', r.json?.source === 'computed' && /^Waterloo Public Library/.test(r.json?.destination?.name ?? ''), r.json?.destination?.name);
+    r = await planCall(main, 7710, { destination: 'Waterloo Mock Library' });
+    check(c, 'computed: "Waterloo Mock Library" beats the nearer, first-listed Kitchener one', r.json?.source === 'computed' && /^Waterloo Mock Library/.test(r.json?.destination?.name ?? ''), r.json?.destination?.name);
     r = await planCall(main, 7710, { destination: 'Test Cafe' });
     check(c, 'computed: equal names -> the nearer one', r.json?.source === 'computed' && /Near Street/.test(r.json?.destination?.name ?? ''), r.json?.destination?.name);
     mock.state.gemini = 'normal';
     userWithHome(main, 7711, 'Ranking with Gemini');
     const nr = planRequests(mock).length;
-    r = await planCall(main, 7711, { destination: 'Waterloo Public Library' });
+    r = await planCall(main, 7711, { destination: 'Waterloo Mock Library' });
     const firstSeen = planRequests(mock).slice(nr).map((g) => g.raw).join('').match(/"place_id":"(place_\d+)","name":"([^"]+)"/);
-    check(c, 'Gemini also sees the best match first', r.json?.source === 'gemini' && /^Waterloo Public Library/.test(firstSeen?.[2] ?? ''), firstSeen?.[2]);
+    check(c, 'Gemini also sees the best match first', r.json?.source === 'gemini' && /^Waterloo Mock Library/.test(firstSeen?.[2] ?? ''), firstSeen?.[2]);
 
     // --- Warmed geocode cache (npm run geocode:warm) -----------------------------------------------
     c = 'warmed places';
@@ -516,7 +523,7 @@ async function mocked() {
     nd = mock.nominatim.length;
     r = await companionPlanCall(main, 7961, { destination: chosen?.name.split(', ')[0] });
     check(c, 'plan_trip with the short name ("Mid Mock Park"): same place, no Nominatim request', r.status === 200 && mock.nominatim.length === nd && Math.abs(r.json?.map_destination?.lat - chosen?.lat) < 1e-5, `${r.status} ${r.json?.map_destination?.name}`);
-    check(c, 'the planned walk matches the discover estimate', Math.abs((optionOf(r.json, 'walk')?.km ?? -1) - chosen?.walk_km) <= 0.11, `${optionOf(r.json, 'walk')?.km} vs ${chosen?.walk_km}`);
+    check(c, 'the planned walk is the street route, near the discover estimate', optionOf(r.json, 'walk')?.source === 'street' && Math.abs(optionOf(r.json, 'walk').km - chosen?.walk_km) <= 0.6, `${optionOf(r.json, 'walk')?.km} vs ${chosen?.walk_km}`);
 
     // No distance: nearest first.
     userWithHome(main, 7962, 'Discover nearest');
@@ -581,7 +588,7 @@ async function mocked() {
     cacheSrv.db.prepare('UPDATE users SET trust_multiplier = 0.5 WHERE id = 7730').run();
     const fresh = await planCall(cacheSrv, 7730, { destination: 'Test Library' });
     const t1 = optionOf(first1.json, 'transit'), t2 = optionOf(fresh.json, 'transit');
-    check(c, 'cached: points recomputed for the current trust', fresh.json?.cached === true && t2.points_estimate === expectedPoints(cacheSrv, 7730, 'transit', t2.points_km) && t2.points_estimate < t1.points_estimate, `${t1.points_estimate} -> ${t2.points_estimate}`);
+    check(c, 'cached: points recomputed for the current trust', fresh.json?.cached === true && t2.points_estimate === expectedPoints(cacheSrv, 7730, 'transit', t2.points_km, t2.walk_km) && t2.points_estimate < t1.points_estimate, `${t1.points_estimate} -> ${t2.points_estimate}`);
     check(c, 'cached: summary with now-stale numbers is replaced', fresh.json?.summary !== first1.json?.summary && /^From your saved home, taking the bus/.test(fresh.json?.summary ?? ''), fresh.json?.summary);
     k0 = planRequests(mock).length;
     const other = await planCall(cacheSrv, 7731, { destination: 'Test Library' });
@@ -653,7 +660,7 @@ async function mocked() {
     check(c, 'status summary: "a 1-day streak", "a 5-day streak", "no streak going yet"', streakWords[0]!.includes('a 1-day streak') && streakWords[1]!.includes('a 5-day streak') && streakWords[2]!.includes('no streak going yet') && !streakWords.some((w) => /days streak/.test(w)), streakWords.map((w) => w.match(/(a \S+ streak|no streak going yet)/)?.[0]).join(' / '));
     r = await agent(main, 'GET', '/status', { user: 2 });
     const db2 = main.db.prepare('SELECT points FROM users WHERE id = 2').get() as { points: number };
-    check(c, 'status: X-Demo-User picks the user', r.json?.points === db2.points);
+    check(c, 'status: the current user, not always user 1', r.json?.points === db2.points);
 
     userWithHome(main, 7901, 'Agent rewards', { points: 1000, eco_score: 95 });
     r = await agent(main, 'GET', '/rewards', { user: 7901 });
@@ -722,7 +729,7 @@ async function mocked() {
     mock.state.staticDelayMs = 0;
     const stopsLater = (await call(prod, 'GET', '/api/stops')).json?.stops?.length ?? 0;
     check(c, 'GTFS loads in the background after boot', stopsLater > 0 && prod.serverLog().includes('[boot] GTFS ready'), `${stopsLater} stops`);
-    check(c, 'listens on 0.0.0.0 in production', prod.serverLog().includes('listening on http://0.0.0.0:8786 (production)'));
+    check(c, 'listens on 0.0.0.0 in production', prod.serverLog().includes(`listening on http://0.0.0.0:${testPort(8786)} (production)`));
     check(c, 'config log is yes/no only', /\[config\] Gemini key: yes, ElevenLabs key: (yes|no), ElevenLabs voice: (yes|no), agent secret: yes, CORS: 2 allowed origin\(s\)/.test(prod.serverLog()));
     const origin = async (h: Harness, o: string, method = 'GET') => {
       const res = await fetch(h.base + '/health', { method, headers: { Origin: o, ...(method === 'OPTIONS' ? { 'Access-Control-Request-Method': 'GET' } : {}) } });
@@ -735,7 +742,7 @@ async function mocked() {
     check(c, 'CORS: development still allows any origin', (await origin(main, 'https://evil.example.test')) === '*');
     // The test-only backdating flag must refuse to start in production.
     const refused = await new Promise<{ code: number | null; out: string }>((resolve) => {
-      const child = spawn('npx', ['tsx', 'src/index.ts'], { cwd: BACKEND, env: { ...process.env, COMMUTR_ENV_FILE: 'none', NODE_ENV: 'production', SCORING_ALLOW_BACKDATED: '1', PORT: '8785', DB_PATH: dataDir('prod') + 'refused.db' } });
+      const child = spawn('npx', ['tsx', 'src/index.ts'], { cwd: BACKEND, env: { ...process.env, COMMUTR_ENV_FILE: 'none', NODE_ENV: 'production', SCORING_ALLOW_BACKDATED: '1', PORT: String(testPort(8785)), DB_PATH: dataDir('prod') + 'refused.db' } });
       let out = '';
       child.stdout.on('data', (d) => (out += d));
       child.stderr.on('data', (d) => (out += d));
