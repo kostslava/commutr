@@ -80,7 +80,7 @@ async function main() {
         pieces: [{ path: [UPTOWN, [43.469, -80.5345]], speed: () => 5, intervalSec: 5, noiseM: 0, accuracy: [5, 5] }],
       },
       {
-        name: 'Walk that is really a car',
+        name: 'Walk with a car ride inside',
         mode: 'walk',
         seed: 6,
         pieces: [

@@ -204,8 +204,11 @@ export function tripRoutes(db: DB) {
     const demo=db.prepare('SELECT demo FROM trips WHERE id=? AND user_id=?').get(tripId,c.get('userId')) as {demo:number}|undefined;
     if(demo?.demo){const result=finishDemoTrip(db,c.get('userId'),tripId);if('error' in result)return c.json({error:result.error,...('result' in result?{result:result.result}:{})},result.status);return c.json(result)}
     // Normally the trip ends now. In test mode (backdated trips) it ends at its last point.
-    const endedAt = (points: { timestamp: string }[]) =>
-      ALLOW_BACKDATED && points.length ? points[points.length - 1]!.timestamp : new Date().toISOString();
+    const endedAt = (points: { timestamp: string }[]) => {
+      const now = new Date().toISOString();
+      const last = ALLOW_BACKDATED ? points[points.length - 1]?.timestamp : undefined;
+      return last && last < now ? last : now;
+    };
 
     const result = finishTrip(db, c.get('userId'), tripId, endedAt);
     // A repeat finish never pays again, but hands back the first response in case it got lost.

@@ -5,10 +5,12 @@
 // Part 1 scores synthetic GPS tracks directly. Part 2 runs whole trips against the real server.
 
 import assert from 'node:assert/strict';
-import type { LatLng } from '../src/geo.js';
+import { haversineM, type LatLng } from '../src/geo.js';
 import type { Mode } from '../src/scoring/config.js';
+import { openDb, type DB } from '../src/db.js';
+import { finishTrip, type FinishResult } from '../src/scoring/apply.js';
 import { scoreTrip, type GpsPoint } from '../src/scoring/score.js';
-import { cycling, phone, track, walking, type Piece, type TimedPoint } from './lib/gps.js';
+import { cycling, mulberry32, phone, track, walking, type Piece, type TimedPoint } from './lib/gps.js';
 import { addUser, startGuest, startHarness, type Api } from './lib/harness.js';
 
 let passed = 0;
@@ -129,6 +131,121 @@ async function scoring() {
     assert.equal(doubled.verified_km, scorePoints('walk', honest).verified_km, 'duplicates');
     assert.equal(doubled.confidence, 1);
   });
+  await check('a phone lying still for an hour earns 0 to 3 points and no streak day; the same GPS on a walk is paid fairly', () => {
+    for (const acc of [5, 10, 20]) {
+      for (const [kmh, sec] of [[0, 3600], [5, 1440]] as const) {
+        let sum = 0;
+        for (let seed = 1; seed <= 20; seed++) sum += scorePoints('walk', wobbly(kmh, sec, acc, seed)).verified_km / 20;
+        console.log(`        ${kmh ? 'walk 2 km' : 'still 1 h'}, ${acc} m accuracy: ${sum.toFixed(2)} km`);
+        if (kmh) near(sum, 2, 0.2, `walk at ${acc} m accuracy`);
+        else assert.ok(sum < 0.3, `still at ${acc} m accuracy: ${sum}`);
+      }
+    }
+  });
+  await check('an out-and-back GPS spike costs nothing, but teleports still do', () => {
+    const honest = toGps(track(5, [go(0, 2, walking())]).points);
+    const clean = scorePoints('walk', honest);
+    for (const m of [60, 200, 700]) {
+      for (const len of [1, 3]) {
+        const r = scorePoints('walk', honest.map((p, i) => (i % 80 >= 40 && i % 80 < 40 + len ? { ...p, lat: p.lat + m / 111_195 } : p)));
+        near(r.verified_km, clean.verified_km, 0.06, `${m} m spike of ${len}`);
+        assert.equal(r.confidence, 1, `${m} m spike of ${len}: ${r.flags}`);
+      }
+    }
+    const back = scorePoints('walk', Array.from({ length: 200 }, (_, i) => ({ ...honest[0]!, lat: START[0] + (i % 2) * 0.0045, timestamp: honest[i]!.timestamp })));
+    assert.equal(back.verified_km, 0, 'hopping back and forth');
+    const parked = Array.from({ length: 120 }, (_, i) => ({ ...honest[0]!, lat: START[0] + (i === 119 ? 0.0036 : 0), timestamp: honest[i]!.timestamp }));
+    assert.equal(scorePoints('walk', parked).verified_km, 0, 'still for 10 min, then 400 m in 5 s');
+    const away = scorePoints('walk', honest.map((p, i) => (i > 100 ? { ...p, lat: p.lat + 0.02 } : p)));
+    assert.ok(away.flags.includes('impossible_jump'));
+  });
+  await check('a jog at 12 km/h earns', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const r = score('walk', [go(0, 3, walking(11.7))], seed);
+      assert.ok(r.verified_km > 2.6, `seed ${seed}: ${r.verified_km}`);
+    }
+  });
+  await check('forgot to finish: walk + bus + walk pays both walks, whatever the length of the ride', () => {
+    for (const km of [1, 3, 10]) {
+      const r = score('walk', [go(0, 0.6, walking()), go(0.6, 0.6 + km, busStops(45, 60, 25)), go(0.6 + km, 1.2 + km, walking())]);
+      near(r.verified_km, 1.2, 0.15, `${km} km ride`);
+      assert.equal(r.confidence, 1, String(r.flags));
+    }
+  });
+  await check('a plain bus or car as a walk: 0 km, flagged, trust drops', () => {
+    for (const speed of [busStops(40, 45, 25), busStops(55, 90, 30)]) {
+      const r = score('walk', [go(0, 6, speed)]);
+      assert.equal(r.verified_km, 0);
+      assert.ok(r.confidence! < 0.3 && r.flags.includes('car_like_burst') && r.flags.includes('speed_too_high'), String(r.flags));
+    }
+  });
+  await check('transit: stops are checked where the ride starts and ends; the walks are paid as walks', () => {
+    // Stops at km 0.6 and km 5.6 only.
+    const stops = [line(0.6, 0.6)[0]!, line(5.6, 5.6)[0]!];
+    const nearestStopMeters = (lat: number, lng: number) => Math.min(...stops.map((s) => haversineM(s, [lat, lng])));
+    const ride = (pieces: Piece[]) => scoreTrip({ mode: 'transit', points: toGps(track(6, pieces).points), previousTrip: null, nearestStopMeters });
+    const r = ride([go(0, 0.6, walking()), go(0.6, 5.6, busStops(40, 45, 25)), go(5.6, 6.2, walking())]);
+    assert.deepEqual(r.flags, []);
+    near(r.verified_km, 6.2, 0.3);
+    near(r.walk_link_km, 1.2, 0.15);
+    const off = ride([go(0, 0.6, walking()), go(0.6, 4.6, busStops(40, 45, 25)), go(4.6, 5.6, walking())]);
+    assert.deepEqual(off.flags, ['transit_end_not_near_stop'], 'got off 1 km before the stop, then walked to it');
+    // Locked the phone at home, unlocked it on the bus.
+    const unseen = ride([go(0, 0.05, walking()), gap(0.05, 2.55, 14), go(2.6, 5.6, busStops(40, 45, 25)), go(5.6, 6.2, walking())]);
+    assert.deepEqual(unseen.flags, []);
+    // Never at vehicle speed: the whole trip is checked and paid as a walk.
+    const slow = ride([go(0.6, 1.6, walking())]);
+    assert.deepEqual(slow.flags, ['transit_end_not_near_stop']);
+    near(slow.walk_link_km, slow.verified_km, 0.001);
+  });
+}
+
+/** Points every 5 s with slowly drifting GPS error, as real phones have, of the size the phone reports. */
+function wobbly(kmh: number, sec: number, accuracy: number, seed: number): GpsPoint[] {
+  const rng = mulberry32(seed);
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(2 * Math.PI * rng());
+  const sd = accuracy / 1.515, keep = Math.exp(-5 / 40), fresh = sd * Math.sqrt(1 - keep * keep);
+  let x = gauss() * sd, y = gauss() * sd;
+  return Array.from({ length: sec / 5 }, (_, i) => {
+    x = x * keep + gauss() * fresh;
+    y = y * keep + gauss() * fresh;
+    const [at] = line(((kmh / 3600) * i * 5) * (1 + 0.02 * Math.sin(i / 9)), 0);
+    return { lat: at![0] + y / 111_195, lng: at![1] + x / 80_700, accuracy, timestamp: new Date(1.8e12 + i * 5000).toISOString() };
+  });
+}
+
+function realTime() {
+  console.log('REAL TIME');
+  const db: DB = openDb(':memory:');
+  let uid = 0;
+  /** A trip that really lasted `realSec`, with points covering `gpsSec` that end `aheadSec` after the finish. */
+  const finishOne = (startMs: number, realSec: number, gpsSec: number, aheadSec: number, kmh = 5): FinishResult => {
+    const id = Number(db.prepare("INSERT INTO trips (user_id, mode, status, started_at) VALUES (?, 'walk', 'active', ?)").run(uid, new Date(startMs).toISOString()).lastInsertRowid);
+    const endMs = startMs + realSec * 1000;
+    const gps = toGps(track(id, [go(0, (kmh * gpsSec) / 3600, walking(kmh))]).points.filter((p) => p.tSec <= gpsSec), endMs + (aheadSec - gpsSec) * 1000);
+    for (const p of gps) db.prepare('INSERT INTO trip_points (trip_id, lat, lng, accuracy, timestamp) VALUES (?, ?, ?, ?, ?)').run(id, p.lat, p.lng, p.accuracy, p.timestamp);
+    const r = finishTrip(db, uid, id, () => new Date(endMs).toISOString());
+    if ('code' in r) throw new Error(r.code);
+    return r;
+  };
+  const user = () => db.prepare('INSERT INTO users (id, name, email) VALUES (?, ?, ?)').run(++uid, 'T', `t${uid}@example.test`);
+  const T0 = Date.parse('2026-12-20T15:00:00Z');
+  return check('a trip is never paid for more time than really passed, also across trips; a steady clock offset is fine', () => {
+    user();
+    let total = 0;
+    for (let i = 0; i < 50; i++) total += finishOne(T0 + i * 20, 0.015, 118, 59, 11).trip.distance_km;
+    assert.equal(total, 0, '50 instant trips with 118 s of points each');
+    user();
+    near(finishOne(T0, 60, 118, 59, 5).trip.distance_km, 5 / 60, 0.03, 'one minute is worth one minute');
+    for (const ahead of [-50, -20, 0, 20, 50]) {
+      user();
+      near(finishOne(T0, 1200, 1195, ahead).trip.distance_km, 5 / 3, 0.2, `clock ${ahead} s off`);
+    }
+    user();
+    const first = finishOne(T0, 1200, 1195, 50).trip.distance_km, second = finishOne(T0 + 1201e3, 1200, 1195, 50).trip.distance_km;
+    near(first + second, 10 / 3, 0.4, 'two trips in a row');
+    db.close();
+  });
 }
 
 // --- Whole trips against the real server ----------------------------------------
@@ -220,6 +337,17 @@ async function server() {
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM trip_points WHERE trip_id = ?').get(t.id) as { n: number }).n, t.gps.length + stored);
     });
 
+    await check('instant trips full of points earn nothing', async () => {
+      for (let i = 0; i < 5; i++) {
+        const { json: trip } = await api(210, 'POST', '/api/trips', { mode: 'transit' });
+        const end = Date.now() + 58_000;
+        const gps = Array.from({ length: 24 }, (_, k) => ({ lat: 43.45, lng: line(0, k * 0.09)[1]![1], accuracy: 5, timestamp: new Date(end - (23 - k) * 4950).toISOString() }));
+        await api(210, 'POST', `/api/trips/${trip.id}/points`, { points: gps });
+        assert.equal((await finish(210, trip.id)).json.trip.points_awarded, 0);
+      }
+      assert.equal(points(210), 0);
+    });
+
     await check('a bus-speed trip as a walk arrives but earns 0', async () => {
       const t = await ride(api, 205, 'walk', [go(0, 5, busStops(35, 40, 25))], destAt(5));
       const r = (await finish(205, t.id)).json;
@@ -294,5 +422,6 @@ async function server() {
 }
 
 await scoring();
+await realTime();
 await server();
 console.log(`\nLive trips: ${passed} checks passed.`);
