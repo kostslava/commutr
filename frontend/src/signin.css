@@ -36,3 +36,5 @@
 .is-framed h1,.is-framed .signin-lede{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 .is-framed .signin-muta,.is-framed .signin-muta .mascot-art{width:210px;height:210px}.is-framed .signin-muta{margin-top:34px}
 @media(max-height:560px){.signin-main:before{display:none}.signin-muta{display:none}.signin-logo{width:180px}.signin h1{margin-top:14px;font-size:26px}}
+.signin-small .privacy-link{display:inline-block;padding:10px 4px;margin:-10px -4px;font-weight:900;text-decoration:underline;text-underline-offset:3px}
+.preview-about small .privacy-link{display:inline;min-height:0;margin:0;font-size:inherit}

@@ -99,7 +99,7 @@ export default function SignIn({session,upgrade=false,accountsDown=false,onBack}
     <div><input id="test-name" autoComplete="off" maxLength={60} placeholder="Any name" value={name} onChange={e=>setName(e.target.value)}/><button disabled={busy!==null||!name.trim()}>{busy==='fake'?'Signing in…':'Sign in'}</button></div>
    </form>:null}
   </div>
-  <p className="signin-small">Student project. Shops and rewards are made up. Your location is only used to plan routes and while you record a trip.</p>
+  <p className="signin-small">Student project. Shops and rewards are made up. Your location is only used to plan routes, set your home and record trips. <a className="privacy-link" href="/privacy" target={framed?'_top':undefined}>Privacy</a></p>
  </main></div>;
 }
 
@@ -111,6 +111,7 @@ export function Waking({session}){
    <div role="status"><h1>{offline?'You’re offline':'Waking up the server'}</h1>
    <p className="signin-lede">{offline?'Commutr will carry on as soon as you’re back online.':session.slow?'This is taking longer than usual. Still trying, no need to refresh.':'It naps when nobody’s around. This can take up to a minute.'}</p></div>
    {!offline&&<div className="signin-progress" aria-hidden="true"><i/></div>}
-   {(offline||session.slow)&&<button type="button" className="signin-retry" onClick={session.retry}>Try now</button>}</>}
+   {(offline||session.slow)&&<button type="button" className="signin-retry" onClick={session.retry}>Try now</button>}
+   <p className="signin-small"><a className="privacy-link" href="/privacy" target={window.top!==window?'_top':undefined}>Privacy</a></p></>}
  </main></div>;
 }
