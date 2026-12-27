@@ -12,6 +12,8 @@ Owned by the backend (Shahmeer). The frontend agent must not edit this file. If 
 >
 > **Changed (2026-11-08, discover distances):** [`POST /api/companion/discover`](#post-apicompaniondiscover--find-real-places-in-kw--built) keeps its fields and adds `origin`, `target_km` and, per place, `lat`, `lng`, `distance_km`, `walk_km`, `walk_minutes` and `walkable`. It reads a distance from the query ("about 2 km"), returns up to 5 places closest to it (or nearest first), says honestly when nothing is close, and accepts an optional `origin`. The search area is unchanged (Kitchener-Waterloo).
 
+> **Changed (2026-12-26, breaking):** the fake `X-Demo-User` header is gone. Every user endpoint needs a [signed-in session](#sign-in-and-sessions): Google, or a private guest demo. Trips can carry a destination and the server decides arrival. Location gaps and vehicle-speed stretches no longer earn points. Plans return the street path they were measured on, and [`POST /api/route`](#post-apiroute--one-street-route--built) is new.
+
 ## Basics
 
 - Base URL (local dev): `http://localhost:8787`. The port can be changed with the `PORT` env var.
@@ -22,28 +24,36 @@ Owned by the backend (Shahmeer). The frontend agent must not edit this file. If 
 - **Distances** are in km.
 - **CORS:** any origin is allowed in development (`NODE_ENV` not `production`).
 
-### Current user (fake auth)
+### Sign-in and sessions
 
-There is no login yet. Every `/api` request acts as **user 1**, unless it sends the header below. (The exceptions are the public transit endpoints, which ignore it.)
+A session is the HttpOnly cookie `commutr_session`. Browsers send it on their own because the app and `/api` share an origin (Vite proxy locally, Vercel rewrite in production).
 
-```
-X-Demo-User: 3
-```
+- Every request that isn't GET or HEAD needs the header `X-Commutr: 1` (stops other sites from acting as the user). Not needed on `/api/agent/*`.
+- **Users** sign in with Google and live in the accounts database: Turso when `TURSO_DATABASE_URL` is set, else a local file. They are identified by Google's account id, never by email. Sessions last 30 days.
+- **Guests** each get a private in-memory copy of the demo data (Alex Demo, 3,200 points). Nothing is shared between guests or with users. A guest ends after 24 idle hours or when the server restarts.
 
-Seed users: 1 Alex (eco 98), 2 Sam (eco 88), 3 Jordan (eco 82), 4 Taylor (eco 60, rewards mostly locked). User 1's saved home is **Builders Club**, 165 King St W, Kitchener; the coordinates are in `backend/src/demoPlaces.ts`. This header will be replaced by real auth later.
+| Endpoint | Returns |
+|---|---|
+| `GET /api/auth/config` | `{ google_client_id, fake_google, nonce }`. Also sets the nonce cookie, so call it once per sign-in screen. |
+| `GET /api/auth/session` | `{ account: null }` or `{ account: { kind: "user" or "guest", id, name, email } }`. Never 401. |
+| `POST /api/auth/google` `{ credential }` | `{ account }`. With `AUTH_FAKE_GOOGLE=1` (development only) `credential` is `fake:<id>:<Name>`. |
+| `POST /api/auth/guest` `{}` | `201 { account }`, or 429 `rate_limited` with `retry_after_sec` (20 per address per 10 minutes, 60 a minute overall). |
+| `POST /api/auth/logout` `{}` | `{ ok: true }` |
+
+In production without Turso, Google sign-in is off (503 `accounts_unavailable`), because the host's disk is wiped on restart. Guests still work.
 
 ### Errors
 
 Errors always use this shape, with a matching HTTP status:
 
 ```json
-{ "error": { "code": "user_not_found", "message": "No user with id 9. Run npm run seed?" } }
+{ "error": { "code": "not_signed_in", "message": "Sign in or start a demo first" } }
 ```
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `bad_demo_user` | `X-Demo-User` is not a positive integer *(built)* |
-| 404 | `user_not_found` | `X-Demo-User` names a user that doesn't exist *(built)* |
+| 401 | `not_signed_in` | No session, or it expired |
+| 403 | `bad_request_origin` | A write without `X-Commutr: 1` |
 | 400 | `validation_error` | Bad request body or params *(built)* |
 | 404 | `not_found` | Trip, reward, club or location doesn't exist, or isn't yours *(built)* |
 
@@ -68,6 +78,13 @@ The user picks the mode **before** the trip. While the app is open in the foregr
 `mode` is one of `"walk" | "bike" | "scooter" | "transit" | "car"`.
 
 **Sparse points are fine.** Browsers pause GPS in the background, so gaps are expected. A gap alone never lowers confidence. It only counts when the position jumps impossibly far for the time that passed.
+
+**What a gap earns.** A gap is more than 30 s between usable points. It earns points only if its average speed (straight line over time) is plausible for the mode: walk 7, bike 25, scooter 25, transit 70 km/h. Otherwise that stretch earns nothing (`gap_not_counted`) and the rest of the trip still counts. Stretches recorded at vehicle speed earn nothing either (`fast_part_not_counted`). Neither flag lowers confidence. Numbers: `backend/src/scoring/config.ts`.
+
+**Destination, arrival and simulated walks**
+- `POST /api/trips` also takes `destination: { name, lat, lng }` (inside KW, name up to 120 characters) and, for guests only, `simulate: { duration_sec }` (30 to 7200): the trip is backdated by that long, so time-stamped points can be played back quickly and scored by the normal rules.
+- `POST /api/trips/:id/points` also returns `arrived` and `remaining_m` (straight line). The server sets `arrived` when a point with accuracy of 50 m or better is within 60 m of the destination.
+- `POST /api/trips/:id/finish` adds `arrived`, `destination` and `simulated` to `trip`. Points are awarded once: finishing again returns 409 `trip_not_active` with the original response in `result`.
 
 ### `POST /api/trips` — start a trip — **built**
 
@@ -465,7 +482,7 @@ Response `204` with no body. Errors: `404 not_found` if the location doesn't exi
 
 These endpoints use real Grand River Transit open data: GTFS-realtime vehicle positions and the static GTFS schedule, for both buses (feed 1) and ION light rail (feed 2, route `301`).
 
-- **No fake user needed.** They don't depend on the user, so they ignore `X-Demo-User` and work without a seeded database.
+- **No sign-in needed.** They don't depend on the user.
 - **Attribution:** both responses include an `attribution` string. Show it on the map, for example in a corner: `"Transit data: Grand River Transit, Region of Waterloo Open Data"`.
 - **Bounding box (optional, both endpoints):** `?bbox=west,south,east,north`, in degrees. That's lng,lat,lng,lat, the same order as MapLibre's `map.getBounds().toArray().flat()`. For example: `?bbox=-80.530,43.460,-80.515,43.472`. A malformed box returns `400 validation_error`.
 
@@ -558,7 +575,7 @@ This chatbot answers questions about Commutr and getting around Kitchener-Waterl
 - **Show the text at once, and play the audio when it's ready.** Every reply has an `audio_url`.
 - Usually the voice is ElevenLabs (`voice: "elevenlabs"`), and the file is ready when the reply arrives.
 - If ElevenLabs is unavailable, `voice` is `"gemini"`. The first request for `audio_url` then generates the audio, which can take a few seconds.
-- If speech fails, that request returns `503`; the text still works. Use `<audio src={base + audio_url}>`, which doesn't need `X-Demo-User`.
+- If speech fails, that request returns `503`; the text still works. Use `<audio src={base + audio_url}>`, which doesn't need a session.
 - **Show `attribution` when it isn't null.** It's `"Voice by ElevenLabs"` for ElevenLabs audio.
 
 **Limits per user:** 10 text messages a minute and 100 a day; 4 voice messages a minute and 30 a day. Over the limit returns `429`:
@@ -638,7 +655,7 @@ Errors: `400 validation_error` (no `audio` field, empty file) · `413 too_large`
 
 ### `GET /api/chat/audio/:id` — **built**
 
-Serves the spoken reply: `audio/mpeg` for ElevenLabs, `audio/wav` for the Gemini voice. It's cached for a long time and is public: no `X-Demo-User` needed, and IDs are unguessable hashes.
+Serves the spoken reply: `audio/mpeg` for ElevenLabs, `audio/wav` for the Gemini voice. It's cached for a long time and is public: no session needed, and IDs are unguessable hashes.
 
 | Status | Meaning |
 |---|---|
@@ -671,7 +688,13 @@ Plans a green trip to a destination: walk, bike and direct GRT transit options, 
 
 **This limit doesn't guard the Gemini quota; the provider ceilings do.** Gemini runs only when the per-minute and per-day ceiling for the chat model has room for a whole plan (up to 4 calls). Otherwise the plan is still `200`, with `source: "computed"`. Typed chat, transcription and the planner share that ceiling.
 
+### `POST /api/route` — one street route — **built**
+
+`{ mode: "walk" | "bike", from: { lat, lng }, to: { lat, lng } }` returns `{ mode, km, minutes, path: [[lat, lng], ...], source }`. `source` is `"street"` (public Valhalla server) or `"estimate"` (a straight line, when no street route is available). 422 `outside_area` when either end is outside Kitchener-Waterloo. Limit: 20 a minute per user.
+
 ### `POST /api/plan` — **built**
+
+Each option also has `path` and `source`; its km, minutes and points are measured on that same path. The response has `map_origin` and `map_destination`. `origin_lat` and `origin_lng` (the phone's position) win over the saved home.
 
 Request:
 ```json
@@ -768,7 +791,7 @@ Errors:
 
 ## Muta companion (the in-app assistant)
 
-Muta is the mascot in the app, in text and in live voice. These endpoints are under `/api` and follow the normal [current user](#current-user-fake-auth) rule (`X-Demo-User`, default user 1). Code: `backend/src/routes/companion.ts`, `backend/src/chat/companion.ts`, `backend/src/chat/discover.ts`.
+Muta is the mascot in the app, in text and in live voice. These endpoints are under `/api` and need a [session](#sign-in-and-sessions). Code: `backend/src/routes/companion.ts`, `backend/src/chat/companion.ts`, `backend/src/chat/discover.ts`.
 
 **How voice works:** the browser asks `POST /api/companion/session` for a signed link, then talks to the ElevenLabs agent directly. The agent's tools are **browser (client) tools** that run inside the app and call the normal app endpoints below and in the rest of this file. ElevenLabs never calls our backend for Muta, so no tunnel and no `AGENT_TOOL_SECRET` are needed. Tool list: [`docs/agent-tools.md`](agent-tools.md#muta-browser-tools-current).
 
@@ -1034,7 +1057,7 @@ The original live voice agent design ran its tools on our server: ElevenLabs' se
 - **Auth:** the header `X-Agent-Secret` must match `AGENT_TOOL_SECRET` in `backend/.env`:
   - missing or wrong → `401 bad_agent_secret`;
   - not set on the server → `503 agent_not_configured`.
-- **User:** the agent acts as user 1, or as `X-Demo-User` (the same rule as the app).
+- **User:** the agent acts on its own in-memory demo account, never a real one.
 - **Every response has `ok` and a short spoken `summary`.** Expected refusals are `200` with `ok: false` and a `code`; malformed input is `400`. Expected refusals:
   - redeeming without `confirm: true`;
   - can't afford;
@@ -1060,19 +1083,17 @@ The original live voice agent design ran its tools on our server: ElevenLabs' se
 - Editing a saved location (`PATCH`). For now, delete it and add it again.
 - Claiming or issuing a club's group reward when the weekly goal is reached. `goal_reached` is shown, but nothing is issued.
 - Route safety for routes other than the 4 precomputed demo routes. Those are rated (see [`POST /api/companion/route-safety`](#post-apicompanionroute-safety--street-photo-safety-rating-for-a-demo-route--built)); everything else answers "no street photo data". The legacy `POST /api/agent/route-safety` is still a stub.
-- Street-by-street routing. The planner uses straight-line distances with a detour factor, and direct transit routes only. (The frontend draws walk and bike route lines from the public Valhalla server, so the drawn line and the planner's minutes and km can differ.)
+- Transit with transfers: the planner only finds direct routes.
 - A place-search endpoint for the frontend. The planner searches on the server; the frontend may still call Nominatim directly for a map search box.
 
 ### Trip photo evidence and rehearsals
 
-`POST /api/trips/:id/evidence` accepts multipart form field `photo` (JPG, PNG, WebP, up to 5 MB), while the trip is active. It replaces the trip's previous photo and returns `evidence_status: "submitted"`. Photos are stored in SQLite, are scoped to the current demo user, and are not sent to a third-party vision service. Submission is supporting evidence, not automatic proof of transport mode. Normal trips continue to use GPS scoring.
+`POST /api/trips/:id/evidence` accepts multipart form field `photo` (JPG, PNG, WebP, up to 5 MB), while the trip is active. It replaces the trip's previous photo and returns `evidence_status: "submitted"`. Photos are checked and then dropped (guests) and are never sent to a third-party vision service. Submission is supporting evidence, not automatic proof of transport mode. Normal trips continue to use GPS scoring.
 
-For a no-GPS rehearsal, `POST /api/trips` accepts `demo: true` and `demo_destination` equal to one of the six map suggestions. The server chooses the fixed illustrative distance; the client cannot supply it. Demo trips require a photo before `/finish`, reject GPS sample submissions, and return `trip.demo: true`. Demo points use the configured mode rate and daily cap, with no changes to eco score, trust, streaks, or club steps. In production, rehearsal creation requires `DEMO_TRIPS_ENABLED=1`. A hand-drawn ticket is suitable for this explicitly labelled demonstration; it is not validated as a real fare ticket.
+For a no-GPS rehearsal, `POST /api/trips` accepts `demo: true` and `demo_destination` equal to one of the six map suggestions. The server chooses the fixed illustrative distance; the client cannot supply it. Demo trips require a photo before `/finish`, reject GPS sample submissions, and return `trip.demo: true`. Demo points use the configured mode rate and daily cap, with no changes to eco score, trust, streaks, or club steps. Photo trips are guests only (403 `demo_only` for signed-in users). A hand-drawn ticket is suitable for this explicitly labelled demonstration; it is not validated as a real fare ticket.
 
 Trip lists and details include `demo`, `demo_destination`, and `evidence_status`, so an active photo submission survives refresh. Existing databases receive additive columns and the evidence table on startup, without a reset.
 
-### `POST /api/me/reset` — reset the shared demo wallet
+### `POST /api/me/reset` — start the guest demo again
 
-No body is required. Only demo user 1 may call this endpoint; other users receive `403 demo_only`. One transaction restores points to 3,200, eco score to 98 and trust to 1, deletes user 1's redemptions and trips (including dependent GPS samples and evidence), and resets the daily points budget through that trip cleanup. It preserves other users, the reward catalogue, saved locations, clubs and memberships. Repeating it has the same result.
-
-Returns `{ "ok": true, "me": <GET /api/me shape>, "rewards": [...], "redemptions": [], "trips": [], "clubs": [...] }`. The frontend also clears its browser photo-trip ledger after success. This endpoint is for the app's shared seeded demo account, not real-user account management.
+Guests only (403 `demo_only` for signed-in users). Restores that guest's starting points, trips, redemptions, club and places.
