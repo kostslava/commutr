@@ -15,7 +15,7 @@
 Earn points for walking, cycling and taking transit around Kitchener-Waterloo,<br>
 and talk to Muta, a voice mascot that moves the app for you.
 
-### [▶ Try it live: commutr-psi.vercel.app](https://commutr-psi.vercel.app)
+### [▶ Try it live: commutr-psi.vercel.app](https://commutr-site.vercel.app)
 
 <sub>Mobile first: best on a phone. The first load after a quiet spell can take a few seconds while the free backend wakes up.</sub>
 
