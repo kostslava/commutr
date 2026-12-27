@@ -1,7 +1,8 @@
 import Libsql from 'libsql';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openHostedDb } from './hostedDb.js';
 
 // backend/data/commutr.db, resolved the same way from src/ (tsx) and dist/ (node).
 const DEFAULT_DB_PATH = fileURLToPath(new URL('../data/commutr.db', import.meta.url));
@@ -136,8 +137,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 // One small interface over the `libsql` package (the synchronous, better-sqlite3 style
 // driver for Turso), so local files, in-memory guest databases and the hosted Turso
-// database all run on the same engine. The wrapper hides three libsql quirks: get()
-// leaves its statement open, a lone null parameter is rejected, and nested transactions throw.
+// database all run on the same engine. The wrapper hides four libsql quirks: get()
+// leaves its statement open, a lone null parameter is rejected, nested transactions throw,
+// and named parameters crash the process on Turso.
 export type RunResult = { changes: number; lastInsertRowid: number | bigint };
 export type Statement = {
   get(...params: unknown[]): unknown;
@@ -149,18 +151,44 @@ export type DB = {
   exec(sql: string): void;
   /** Runs fn in one transaction and rolls back if it throws. Nested calls join the outer one. */
   transaction<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  /** False while the hosted database can't be reached: calls would throw AccountsUnavailable. Local ones are always ready. */
+  ready(): boolean;
   close(): void;
 };
 
-const isParamsObject = (v: unknown) => typeof v === 'object' && v !== null && !Buffer.isBuffer(v) && !(v instanceof Uint8Array);
-/** Positional parameters always travel as one array; a single array or named-parameter object is passed as is. */
-const bind = (params: unknown[]): unknown[] => (params.length === 0 || (params.length === 1 && isParamsObject(params[0])) ? params : [params]);
+const isParamsObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v) && !Buffer.isBuffer(v) && !(v instanceof Uint8Array);
+
+/**
+ * "@name" parameters become numbered ones, and parameters always travel as one array. libsql
+ * crashes the whole process on a named parameter in a statement that Turso runs, such as any
+ * write or anything inside a transaction.
+ */
+function numbered(sql: string): { text: string; bind: (params: unknown[]) => unknown[] } {
+  const names: string[] = [];
+  const text = sql.replace(/'(?:[^']|'')*'|"[^"]*"|--[^\n]*|@([A-Za-z_]\w*)/g, (token, name?: string) => {
+    if (!name) return token; // quoted text or a comment
+    if (!names.includes(name)) names.push(name);
+    return `?${names.indexOf(name) + 1}`;
+  });
+  return {
+    text,
+    bind(params) {
+      const [first] = params;
+      if (params.length === 1 && isParamsObject(first)) {
+        for (const name of names) if (first[name] === undefined) throw new TypeError(`missing SQL parameter @${name}`);
+        return [names.map((name) => first[name])];
+      }
+      return params.length === 0 ? [] : params.length === 1 && Array.isArray(first) ? params : [params];
+    },
+  };
+}
 
 function wrap(raw: Libsql.Database): DB {
   let depth = 0;
   return {
     prepare(sql) {
-      const st = raw.prepare(sql);
+      const { text, bind } = numbered(sql);
+      const st = raw.prepare(text);
       return {
         // Through all(), never st.get(): get() leaves the statement open after the first row, which
         // pins a Turso replica to an old snapshot, so later reads miss writes that already succeeded.
@@ -179,6 +207,7 @@ function wrap(raw: Libsql.Database): DB {
         depth--;
       }
     },
+    ready: () => true,
     close: () => void raw.close(),
   };
 }
@@ -204,20 +233,27 @@ export const tursoConfigured = () => Boolean(process.env.TURSO_DATABASE_URL?.tri
 
 /**
  * The database for real accounts. With TURSO_DATABASE_URL set, the hosted Turso database is
- * the truth: reads come from a local replica file that is rebuilt on every boot, writes go to
- * Turso before they return. Otherwise a local file. Throws if Turso can't be reached: starting
- * on an empty replica would look like every account had vanished.
+ * the truth: reads come from a local replica file, writes go to Turso before they return. It
+ * runs in a worker (see hostedDb.ts), is not ready at first, and throws AccountsUnavailable
+ * whenever Turso can't be reached. It never falls back to an empty database, which would look
+ * like every account had vanished. Otherwise: a local file.
  */
 export function openAccountsDb(): DB {
   const syncUrl = process.env.TURSO_DATABASE_URL?.trim();
   if (!syncUrl) return openDb();
-  const path = process.env.TURSO_REPLICA_PATH ?? DEFAULT_REPLICA_PATH;
+  return openHostedDb({ syncUrl, authToken: process.env.TURSO_AUTH_TOKEN ?? '', replicaPath: process.env.TURSO_REPLICA_PATH ?? DEFAULT_REPLICA_PATH });
+}
+
+/** The hosted connection itself: blocks until the first sync is done. Only the worker (hostedDbWorker.ts) calls this. */
+export function openReplica(path: string, syncUrl: string, authToken: string): DB {
   mkdirSync(dirname(path), { recursive: true });
-  for (const suffix of ['', '-wal', '-shm', '-info', '-client_wal_index']) rmSync(path + suffix, { force: true });
-  const raw = new Libsql(path, { syncUrl, authToken: process.env.TURSO_AUTH_TOKEN ?? '' } as Libsql.Options);
+  const raw = new Libsql(path, { syncUrl, authToken } as Libsql.Options);
   (raw as unknown as { sync(): unknown }).sync();
   return prepareSchema(raw, true);
 }
+
+/** A write that broke a UNIQUE rule on `column` ("table.column"). Turso reports these without the usual error code. */
+export const isUniqueClash = (err: unknown, column = '') => String((err as Error)?.message).includes(`UNIQUE constraint failed: ${column}`);
 
 // CREATE TABLE IF NOT EXISTS doesn't add columns to tables that already exist.
 // Columns added after the first release are listed here and added on startup,

@@ -16,7 +16,9 @@ import { BACKEND, call, sessionCookie, startGuest, startHarness, testPort, type 
 const { buildApp } = await import('../src/api.js');
 const { openDb } = await import('../src/db.js');
 const { seedCatalogue, seedDemoWorld } = await import('../src/seed.js');
-const { clientIp } = await import('../src/auth/limits.js');
+const { clientAddress } = await import('../src/auth/limits.js');
+const { AccountsUnavailable } = await import('../src/hostedDb.js');
+const { signIn } = await import('../src/auth/accounts.js');
 const { shareLimitBucket, takeUserRequest, unshareLimitBucket } = await import('../src/chat/usage.js');
 
 let passed = 0;
@@ -135,8 +137,11 @@ try {
     await B.post('/api/clubs/1/join');
     const res = await A.get('/api/clubs/1');
     const text = JSON.stringify(res.json);
-    assert.equal(res.json.members.find((m: any) => m.user_id === B.id).name, 'Ben');
-    assert.equal(res.json.members.find((m: any) => m.user_id === A.id).name, 'Ana Alvarez');
+    assert.equal(res.json.members.find((m: any) => m.name.startsWith('Ben')).name, 'Ben');
+    assert.equal(res.json.members.find((m: any) => m.is_me).name, 'Ana Alvarez');
+    for (const m of res.json.members) assert.deepEqual(Object.keys(m).sort(), ['is_me', 'name', 'steps_this_week']);
+    const outside = (await A.get('/api/clubs/2')).json;
+    assert.deepEqual([outside.is_member, outside.members, outside.member_count], [false, [], 2], 'members only');
     assert.ok(!text.includes('Brooks') && !text.includes('@') && !text.includes('google_sub'), text);
   });
 
@@ -242,9 +247,11 @@ try {
     const g2Trips = JSON.stringify((await g2.get('/api/trips')).json);
     const g2Club = JSON.stringify((await g2.get('/api/clubs/2')).json);
 
-    // The same ids exist in both worlds, but they are different trips and places.
+    // Place ids repeat between worlds; trip ids don't, so a stale one finds nothing.
     const [t1, t2] = [await start(g1), await start(g2)];
-    assert.equal(t1, t2);
+    assert.notEqual(t1, t2);
+    assert.equal((await g2.post(`/api/trips/${t1}/points`, gps())).status, 404);
+    assert.equal((await g2.post(`/api/trips/${t1}/finish`)).status, 404);
     assert.equal((await g1.post(`/api/trips/${t1}/points`, gps(43.4501))).json.total_points, 1);
     assert.equal((await g2.get(`/api/trips/${t2}`)).json.points.length, 0);
     assert.equal((await g1.post('/api/rewards/1/redeem')).status, 201);
@@ -271,7 +278,6 @@ try {
     await cannotTouch(g1, 5000, 5000);
     await cannotTouch(A, 5000, 5000);
     assert.ok(!JSON.stringify((await g1.get('/api/clubs/1')).json).includes('Ana'));
-    assert.ok(!(await A.get('/api/clubs/1')).json.members.some((m: any) => m.user_id > 1_000_000_000));
   });
   await test('guest sign-out ends the demo; a new one starts fresh', async () => {
     const g = await guest(h.base);
@@ -280,6 +286,53 @@ try {
     assert.equal((await g.get('/api/me')).status, 401);
     const next = await guest(h.base);
     assert.equal((await next.get('/api/me')).json.points, 3200);
+  });
+
+  await test('a tab showing another account changes nothing', async () => {
+    const [g1, g2] = [await guest(h.base), await guest(h.base)];
+    const [t2, tB] = [await start(g2), (await B.get('/api/trips')).json.trips[0].id];
+    const pointsB = count('trip_points WHERE trip_id = ?', tB);
+    for (const [now, stale, trip] of [[g2, g1.id, t2], [g2, A.id, t2], [B, A.id, tB], [B, g1.id, tB]] as const) {
+      for (const shown of [String(stale), '', 'x']) {
+        const headers = { ...now.headers, 'X-Commutr-Account': shown };
+        for (const [method, path, body] of [['POST', `/api/trips/${trip}/points`, gps()], ['POST', `/api/trips/${trip}/finish`, {}], ['POST', '/api/me/reset', {}], ['POST', '/api/rewards/1/redeem', {}], ['GET', '/api/me', undefined]] as const) {
+          const res = await call(h.base, headers, method, path, body);
+          assert.deepEqual([path, res.status, res.json.error?.code, res.headers.getSetCookie().length], [path, 409, 'account_changed', 0]);
+        }
+      }
+    }
+    assert.equal(count('trip_points WHERE trip_id = ?', tB), pointsB);
+    const still = (await g2.get(`/api/trips/${t2}`)).json;
+    assert.deepEqual([still.status, still.points.length], ['active', 0]);
+    const right = await call(h.base, { ...g2.headers, 'X-Commutr-Account': String(g2.id) }, 'POST', `/api/trips/${t2}/points`, gps());
+    assert.equal(right.status, 200);
+    assert.ok(Math.abs(Date.parse(right.json.server_now) - Date.now()) < 5000);
+    assert.equal((await call(h.base, { ...g2.headers, 'X-Commutr-Account': String(g1.id) }, 'GET', '/api/auth/session')).json.account.id, g2.id, 'the session check itself always answers');
+  });
+  await test('hostile input gets a 4xx, never a 500', async () => {
+    const g = await guest(h.base);
+    for (const demo_destination of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'nowhere', 5, null, {}]) {
+      assert.equal((await g.post('/api/trips', { mode: 'walk', demo: true, demo_destination })).status, 400, String(demo_destination));
+    }
+    // A photo over the JSON limit still goes through, and its bytes are not kept.
+    const trip = (await g.post('/api/trips', { mode: 'walk', demo: true, demo_destination: 'Kitchener City Hall' })).json.id;
+    const form = new FormData();
+    const bytes = new Uint8Array(3 * 1024 * 1024);
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    form.append('photo', new Blob([bytes], { type: 'image/png' }), 'big.png');
+    assert.equal((await fetch(`${h.base}/api/trips/${trip}/evidence`, { method: 'POST', headers: g.headers, body: form })).status, 201);
+    assert.equal((await g.post(`/api/trips/${trip}/finish`)).status, 200);
+  });
+  await test('trip starts are limited per person', async () => {
+    const { client: T } = await google(h.base, 'many', 'Many Trips');
+    for (let i = 0; i < 30; i++) {
+      assert.equal((await T.post(`/api/trips/${await start(T)}/finish`)).status, 200);
+    }
+    const r = await T.post('/api/trips', { mode: 'walk' });
+    assert.deepEqual([r.status, r.json.error.code], [429, 'rate_limited']);
+    assert.ok(r.json.retry_after_sec > 0);
+    const { client: B2 } = (await google(h.base, 'other', 'Other Person'));
+    await start(B2); // someone else is not affected
   });
 
   // --- Restart --------------------------------------------------------------------------
@@ -384,6 +437,12 @@ await test('bad Google tokens are refused', async () => {
   }
   const good = await tokenSignIn();
   assert.equal((await post(app, '/api/auth/google', { credential: good.credential })).status, 401, 'a token cannot be replayed without its nonce cookie');
+  // The same token with the right cookie, even with its signature spelled differently.
+  const again = await tokenSignIn();
+  const { nonce } = JSON.parse(Buffer.from(again.credential.split('.')[1]!, 'base64url').toString()) as { nonce: string };
+  for (const credential of [again.credential, again.credential + '=', again.credential + '==']) {
+    assert.equal((await post(app, '/api/auth/google', { credential }, { Cookie: `commutr_nonce=${nonce}` })).status, 401, 'each token signs in once');
+  }
   assert.equal(users(), before);
 });
 await test("Google's keys unreachable: 503, not a refusal", async () => {
@@ -426,34 +485,49 @@ await test('production without Turso: Google is off, guests work, cookies are Se
     assert.equal(g.status, 201);
     assert.match(g.headers.getSetCookie()[0]!, /Secure/);
   }));
-await test('production refuses to start with test-only flags', () => {
-  for (const flag of ['AUTH_FAKE_GOOGLE', 'SCORING_ALLOW_BACKDATED']) {
-    for (const value of ['1', 'true']) {
-      const r = spawnSync('npx', ['tsx', 'src/index.ts'], { cwd: BACKEND, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_ENV: 'production', PORT: String(testPort(PORT + 1)), DB_PATH: ':memory:', [flag]: value } });
-      assert.notEqual(r.status, 0);
-      assert.match(r.stderr, new RegExp(`${flag} is a test-only flag`));
-    }
+await test('test-only flags refuse to start anywhere but a developer machine', () => {
+  const run = (env: Record<string, string>) => spawnSync('npx', ['tsx', 'src/index.ts'], { cwd: BACKEND, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PORT: String(testPort(PORT + 1)), DB_PATH: ':memory:', ...env } });
+  const cases: [string, Record<string, string>][] = [
+    ['SCORING_ALLOW_BACKDATED', { NODE_ENV: 'production' }],
+    ['AUTH_FAKE_GOOGLE', { NODE_ENV: 'production' }],
+    ['AUTH_FAKE_GOOGLE', { NODE_ENV: 'staging' }],
+    ['AUTH_FAKE_GOOGLE', { RENDER: 'true' }],
+    ['AUTH_FAKE_GOOGLE', { TURSO_DATABASE_URL: 'libsql://commutr.example.turso.invalid' }],
+  ];
+  for (const [flag, env] of cases) {
+    const r = run({ ...env, [flag]: '1' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, new RegExp(`${flag} is a test-only flag`), JSON.stringify(env));
   }
 });
 
-await test('guest creation is limited per visitor and overall', async () => {
-  const limited = buildApp({ accountsDb: accounts, limits: { guestsPerIp: 2, guestsPerMinute: 4 } }).app;
-  const from = (ip: string) => post(limited, '/api/auth/guest', {}, { 'X-Forwarded-For': `${ip}, 76.76.21.21` });
-  assert.deepEqual([(await from('1.1.1.1')).status, (await from('1.1.1.1')).status], [201, 201]);
-  const third = await from('1.1.1.1');
-  assert.equal(third.status, 429);
-  const body = (await third.json()) as any;
-  assert.equal(body.error.code, 'rate_limited');
-  assert.ok(body.retry_after_sec > 0 && third.headers.get('Retry-After') === String(body.retry_after_sec));
-  assert.deepEqual([(await from('2.2.2.2')).status, (await from('3.3.3.3')).status, (await from('4.4.4.4')).status], [201, 201, 429]);
-});
-await test('visitor address: forwarded first entry, IPv6 by /64, junk ignored', () => {
-  const ip = (xff?: string) => clientIp({ req: { header: () => xff }, env: { incoming: { socket: { remoteAddress: '::ffff:10.0.0.9' } } } } as any);
-  assert.equal(ip('9.9.9.9, 1.2.3.4'), '9.9.9.9');
-  assert.equal(ip('2001:db8:1:2:aaaa::1'), ip('2001:0db8:1:2:bbbb:1:2:3'));
-  assert.notEqual(ip('2001:db8:1:2::1'), ip('2001:db8:1:3::1'));
-  assert.equal(ip('<script>'), '10.0.0.9');
-  assert.equal(ip(undefined), '10.0.0.9');
+await test('guest creation is limited per visitor, per connection and overall', () =>
+  quietly({ TRUSTED_PROXY_HOPS: '3' }, async () => {
+    const limited = buildApp({ accountsDb: accounts, limits: { guestsPerIp: 2, guestsPerConnection: 4, guestsPerMinute: 6 } }).app;
+    // What Render sends on for a visitor coming through Vercel (76...).
+    const from = (ip: string, connection = '76.76.21.21') => post(limited, '/api/auth/guest', {}, { 'X-Forwarded-For': `${ip}, ${connection}, 10.1.1.1`, 'CF-Connecting-IP': connection });
+    assert.deepEqual([(await from('1.1.1.1')).status, (await from('1.1.1.1')).status], [201, 201]);
+    const third = await from('1.1.1.1');
+    const body = (await third.json()) as any;
+    assert.deepEqual([third.status, body.error.code], [429, 'rate_limited']);
+    assert.ok(body.retry_after_sec > 0 && third.headers.get('Retry-After') === String(body.retry_after_sec));
+    for (let i = 0; i < 5; i++) await from('1.1.1.1');
+    assert.deepEqual([(await from('2.2.2.2')).status, (await from('3.3.3.3')).status], [201, 201], 'refused tries count against nobody');
+    assert.equal((await from('4.4.4.4')).status, 429, 'made-up visitors from one connection run out');
+    assert.deepEqual([(await from('5.5.5.5', '8.8.8.8')).status, (await from('6.6.6.6', '8.8.8.8')).status, (await from('7.7.7.7', '9.9.9.9')).status], [201, 201, 429], 'server-wide limit');
+  }));
+await test('visitor address: counted from the trusted end, IPv6 by /64, junk ignored', async () => {
+  const at = (hops: string, xff?: string, cf?: string) =>
+    quietly({ TRUSTED_PROXY_HOPS: hops }, () => clientAddress({ req: { header: (n: string) => (n === 'CF-Connecting-IP' ? cf : xff) }, env: { incoming: { socket: { remoteAddress: '::ffff:10.0.0.9' } } } } as any));
+  assert.deepEqual(await at('0', '9.9.9.9'), { visitor: '10.0.0.9', connection: '10.0.0.9' }, 'no proxy: the header is ignored');
+  assert.deepEqual(await at('3', '1.1.1.1, 76.0.0.1, 10.1.1.1', '76.0.0.1'), { visitor: '1.1.1.1', connection: '76.0.0.1' });
+  assert.deepEqual(await at('3', '1.1.1.1, 76.0.0.1', '76.0.0.1'), { visitor: '1.1.1.1', connection: '76.0.0.1' }, 'one entry fewer than expected');
+  assert.equal((await at('3', '5.5.5.5, 6.6.6.6, 2.2.2.2, 10.1.1.1', '2.2.2.2')).connection, '2.2.2.2', 'a direct caller cannot hide its own address');
+  const v6 = async (ip: string) => (await at('3', `${ip}, 76.0.0.1, 10.1.1.1`)).visitor;
+  assert.equal(await v6('2001:db8:1:2:aaaa::1'), await v6('2001:0db8:1:2:bbbb:1:2:3'));
+  assert.notEqual(await v6('2001:db8:1:2::1'), await v6('2001:db8:1:3::1'));
+  assert.equal(await v6('<script>'), '76.0.0.1');
+  assert.deepEqual(await at('3'), { visitor: '10.0.0.9', connection: '10.0.0.9' });
 });
 await test('new guests from one address share the paid-API allowance', () => {
   for (const id of [901, 902]) shareLimitBucket(id, 'ip:test');
@@ -464,22 +538,113 @@ await test('new guests from one address share the paid-API allowance', () => {
   assert.ok(!takeUserRequest('voice', 903).ok);
   assert.ok(takeUserRequest('voice', 904).ok);
 });
-await test('guest worlds: oldest idle goes first when full, idle ones expire, photos are not kept', async () => {
-  const { app: small, guests } = buildApp({ accountsDb: accounts, maxGuests: 2, guestIdleMs: 400 });
-  const make = async () => sessionCookie((await post(small, '/api/auth/guest')).headers);
+await test('guest worlds: worlds in use are never closed for a newcomer, idle ones are', async () => {
+  const { app: small, guests } = buildApp({ accountsDb: accounts, maxGuests: 2, guestIdleMs: 1500, guestKeepMs: 300 });
   const me = async (Cookie: string) => (await small.request('/api/me', { headers: { Cookie } })).status;
+  const make = async () => {
+    const cookie = sessionCookie((await post(small, '/api/auth/guest')).headers);
+    assert.equal(await me(cookie), 200);
+    return cookie;
+  };
   const [one, two] = [await make(), await make()];
-  await new Promise((r) => setTimeout(r, 5));
+  const full = await post(small, '/api/auth/guest');
+  assert.deepEqual([full.status, full.headers.getSetCookie().length], [429, 0]);
+  assert.match(((await full.json()) as any).error.message, /spot is taken/);
+  assert.deepEqual([await me(one), await me(two)], [200, 200]);
+  const again = await post(small, '/api/auth/guest', {}, { Cookie: two });
+  assert.equal(again.status, 201, 'starting over reuses your own place');
+  assert.equal(await me(sessionCookie(again.headers)), 200);
+  assert.equal(await me(two), 401);
+  await new Promise((r) => setTimeout(r, 350));
   assert.equal(await me(one), 200);
-  const three = await make();
-  assert.deepEqual([await me(one), await me(two), await me(three), guests.size()], [200, 401, 200, 2]);
-  const world = guests.find(three.split('=')[1]!)!;
-  world.db.exec("INSERT INTO trip_evidence (trip_id, mime_type, photo) VALUES (1, 'image/png', x'0102')");
-  assert.deepEqual(world.db.prepare('SELECT length(photo) AS n FROM trip_evidence').get(), { n: 0 });
-  await new Promise((r) => setTimeout(r, 450));
+  const three = await make(); // the restarted one sat idle, so it makes room
+  assert.deepEqual([await me(one), await me(three), guests.size()], [200, 200, 2]);
+  await new Promise((r) => setTimeout(r, 1550));
   assert.equal(await me(one), 401);
   guests.sweep();
   assert.equal(guests.size(), 0);
+});
+await test('a guest world has a size limit, says so politely, and a reset frees it', async () => {
+  const { app: one, guests } = buildApp({ accountsDb: accounts });
+  const Cookie = sessionCookie((await post(one, '/api/auth/guest')).headers);
+  const go = (path: string, body: unknown = {}) => post(one, path, body, { Cookie });
+  // A two hour simulated walk with a point every second.
+  const startTrip = async () => (await (await go('/api/trips', { mode: 'walk', simulate: { duration_sec: 7200 } })).json()) as any;
+  const upload = async (trip: any, from: number, to: number) => {
+    for (let i = from; i < to; i += 500) {
+      const points = Array.from({ length: 500 }, (_, j) => ({ lat: 43.45 + (i + j) * 1e-5, lng: -80.49, accuracy: 5, timestamp: new Date(Date.parse(trip.started_at) + (i + j) * 1000).toISOString() }));
+      const res = await go(`/api/trips/${trip.id}/points`, { points });
+      if (res.status !== 200) return { status: res.status, code: ((await res.json()) as any).error.code };
+    }
+    return { status: 200, code: '' };
+  };
+  const first = await startTrip();
+  assert.deepEqual(await upload(first, 0, 7000), { status: 200, code: '' });
+  assert.equal((await go(`/api/trips/${first.id}/finish`)).status, 200);
+  const second = await startTrip();
+  assert.deepEqual(await upload(second, 0, 7000), { status: 409, code: 'demo_full' });
+  assert.equal((await go(`/api/trips/${second.id}/finish`)).status, 200, 'a full demo can still finish its trip');
+  const { db } = guests.find(Cookie.split('=')[1]!)!;
+  const pages = (db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count;
+  assert.ok(pages < 512, `${pages} pages`);
+  db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 97) INSERT INTO trips (user_id, mode, status) SELECT (SELECT MAX(id) FROM users), 'walk', 'finished' FROM n");
+  assert.equal((await go('/api/trips', { mode: 'walk' })).status, 409);
+  assert.equal((await go('/api/me/reset')).status, 200);
+  assert.equal((await go('/api/trips', { mode: 'walk' })).status, 201);
+  assert.throws(() => db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99999) INSERT INTO trip_points (trip_id, lat, lng, timestamp) SELECT 1, i, i, i FROM n"), /full|FOREIGN/i);
+});
+await test('accounts unreachable: 503 for accounts, the demo still works, cookies are handled right', async () => {
+  let up = true;
+  const flaky: typeof accounts = {
+    ...accounts,
+    ready: () => up,
+    prepare: (sql) => {
+      if (!up) throw new AccountsUnavailable();
+      return accounts.prepare(sql);
+    },
+    transaction: (fn) => (...args) => {
+      if (!up) throw new AccountsUnavailable();
+      return accounts.transaction(fn)(...args);
+    },
+  };
+  const { app: a2, guests } = buildApp({ accountsDb: flaky, googleKeys: jwks });
+  const { token } = signIn(accounts, { sub: 'outage', name: 'Out Age', email: null });
+  const { token: other } = signIn(accounts, { sub: 'outage', name: 'Out Age', email: null });
+  const Cookie = `commutr_session=${token}`;
+  const get = (path: string, cookie = Cookie) => a2.request(path, { headers: { Cookie: cookie } });
+  up = false;
+  for (const path of ['/api/me', '/api/auth/session']) {
+    const r = await get(path);
+    assert.deepEqual([path, r.status, ((await r.json()) as any).error.code, r.headers.getSetCookie().length], [path, 503, 'accounts_unavailable', 0]);
+  }
+  assert.deepEqual(await (await a2.request('/api/auth/session')).json(), { account: null }, 'no cookie: simply signed out');
+  const config = (await (await a2.request('/api/auth/config')).json()) as any;
+  assert.deepEqual([config.accounts_ready, config.google_client_id], [false, CLIENT_ID]);
+  assert.equal((await post(a2, '/api/auth/google', { credential: 'x' })).status, 503);
+  const demo = await post(a2, '/api/auth/guest', {}, { Cookie });
+  assert.deepEqual([demo.status, guests.size()], [201, 1], 'the demo replaces a session it cannot delete');
+  assert.equal((await get('/api/me', sessionCookie(demo.headers))).status, 200);
+  const out = await post(a2, '/api/auth/logout', {}, { Cookie: `commutr_session=${other}` });
+  assert.equal(out.status, 200);
+  assert.match(out.headers.getSetCookie().join(), /commutr_session=;/);
+  up = true;
+  assert.equal(((await (await a2.request('/api/auth/config')).json()) as any).accounts_ready, true);
+  for (const t of [token, other]) assert.equal((await get('/api/me', `commutr_session=${t}`)).status, 401, 'both sign-outs still count');
+  assert.equal((accounts.prepare("SELECT COUNT(*) AS n FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.google_sub = 'outage'").get() as { n: number }).n, 0);
+});
+await test('request bodies are limited to 256 KB, with or without a declared length', async () => {
+  const { app: a3 } = buildApp({ accountsDb: accounts });
+  const Cookie = sessionCookie((await post(a3, '/api/auth/guest')).headers);
+  const body = JSON.stringify({ message: 'x'.repeat(300 * 1024) });
+  for (const path of ['/api/chat', '/api/trips', '/api/trips/1/points', '/api/plan', '/api/locations', '/api/auth/google', '/api/auth/guest', '/api/agent/plan']) {
+    for (const length of [{ 'Content-Length': String(body.length) }, {}] as Record<string, string>[]) {
+      const init = { method: 'POST', headers: { Cookie, 'X-Commutr': '1', 'Content-Type': 'application/json', ...length }, body: length['Content-Length'] ? body : new Blob([body]).stream(), duplex: 'half' };
+      const r = await a3.request(path, init as RequestInit);
+      // A chunked body is only counted by a route that reads it.
+      if (!length['Content-Length'] && ['/api/auth/guest', '/api/agent/plan'].includes(path)) assert.notEqual(r.status, 500);
+      else assert.deepEqual([path, r.status, ((await r.json()) as any).error.code], [path, 413, 'too_large']);
+    }
+  }
 });
 await test('starting a demo takes under 50 ms', async () => {
   const { guests } = buildApp({ accountsDb: accounts });

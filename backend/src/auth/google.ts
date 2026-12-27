@@ -1,12 +1,15 @@
 // Checks a Google ID token (the `credential` the Google button hands to the page).
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { createHash } from 'node:crypto';
 import { fakeGoogle } from './config.js';
 
 export type GoogleProfile = { sub: string; name: string; email: string | null };
 /** 'invalid': not a token we accept. 'unavailable': Google's keys could not be fetched. */
-export type VerifyResult = { ok: true; profile: GoogleProfile } | { ok: false; reason: 'invalid' | 'unavailable' };
+export type VerifyResult = { ok: true; profile: GoogleProfile; expiresAt: number } | { ok: false; reason: 'invalid' | 'unavailable' };
 
 export const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+
+const CLOCK_TOLERANCE_SEC = 30;
 
 let remoteKeys: JWTVerifyGetKey | undefined;
 /** Google's public keys: fetched on first use, then cached by jose. */
@@ -22,17 +25,28 @@ export async function verifyGoogleToken(token: string, opts: { clientId: string;
       audience: opts.clientId,
       algorithms: ['RS256'],
       requiredClaims: ['exp', 'iat', 'sub', 'nonce'],
-      clockTolerance: 30,
+      clockTolerance: CLOCK_TOLERANCE_SEC,
     });
     if (!opts.nonce || payload.nonce !== opts.nonce || typeof payload.sub !== 'string' || !payload.sub) return { ok: false, reason: 'invalid' };
     const email = typeof payload.email === 'string' && payload.email_verified === true ? payload.email.slice(0, 254) : null;
-    return { ok: true, profile: { sub: payload.sub, name: cleanName(payload.name), email } };
+    return { ok: true, expiresAt: payload.exp! * 1000, profile: { sub: payload.sub, name: cleanName(payload.name), email } };
   } catch (err) {
     // Bad tokens throw jose errors; anything else, or a key fetch timeout, is a problem reaching Google.
     // A non-200 answer from the key endpoint is a plain JOSEError.
     const reachable = err instanceof errors.JOSEError && !(err instanceof errors.JWKSTimeout) && err.code !== 'ERR_JOSE_GENERIC';
     return { ok: false, reason: reachable ? 'invalid' : 'unavailable' };
   }
+}
+
+/** Each token signs in once. Remembers used ones (hashed) until they would have expired anyway. */
+const used = new Map<string, number>();
+export function useTokenOnce(token: string, expiresAt: number): { ok: boolean; undo: () => void } {
+  const now = Date.now();
+  if (used.size > 1000) for (const [k, until] of used) if (until < now) used.delete(k);
+  const key = createHash('sha256').update(token.split('.', 2).join('.')).digest('base64'); // the signed part: the signature can be spelled several ways
+  if (used.has(key)) return { ok: false, undo: () => {} };
+  used.set(key, expiresAt + CLOCK_TOLERANCE_SEC * 1000);
+  return { ok: true, undo: () => void used.delete(key) };
 }
 
 /** Fake mode only: "fake:<id>:<Name>". The stored id keeps the prefix, so it can never match a real Google account. */

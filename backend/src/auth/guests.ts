@@ -1,6 +1,7 @@
 // "Try the demo": every guest gets a private in-memory database with its own demo world, so
 // guests can't reach each other or real accounts. Gone after a day idle or a server restart.
 import type { Hono } from 'hono';
+import { randomInt } from 'node:crypto';
 import { shareLimitBucket, unshareLimitBucket } from '../chat/usage.js';
 import { openDb, type DB } from '../db.js';
 import { seedDemoWorld } from '../seed.js';
@@ -11,17 +12,10 @@ const IDLE_MS = GUEST_SESSION_SEC * 1000;
 /** Plan caches and rate limits are keyed by user id, so guest ids never repeat or meet real ones. */
 const FIRST_GUEST_ID = 1_000_000_001;
 
-/**
- * Guest worlds live in the server's memory. 16 MB each at most (4096 pages of 4 KB), and demo
- * photos are dropped as soon as they arrive: only "a photo was added" is kept, nothing reads them back.
- */
-const GUEST_LIMITS = `
-  PRAGMA max_page_count = 4096;
-  CREATE TRIGGER forget_new_photo AFTER INSERT ON trip_evidence WHEN length(NEW.photo) > 0
-    BEGIN UPDATE trip_evidence SET photo = x'' WHERE trip_id = NEW.trip_id; END;
-  CREATE TRIGGER forget_replaced_photo AFTER UPDATE OF photo ON trip_evidence WHEN length(NEW.photo) > 0
-    BEGIN UPDATE trip_evidence SET photo = x'' WHERE trip_id = NEW.trip_id; END;
-`;
+/** Guest worlds live in the server's memory: 2 MB each at most (512 pages of 4 KB). routes/trips.ts refuses politely well before that. */
+const GUEST_LIMITS = 'PRAGMA max_page_count = 512';
+/** A world used this recently is never closed to make room for a new visitor. */
+const KEEP_MS = 30 * 60_000;
 
 export type GuestWorld = {
   account: Account;
@@ -36,9 +30,10 @@ export type GuestWorld = {
   gone: boolean;
 };
 
-export function guestRegistry(buildApi: (db: DB) => GuestWorld['api'], opts: { max?: number; idleMs?: number } = {}) {
+export function guestRegistry(buildApi: (db: DB) => GuestWorld['api'], opts: { max?: number; idleMs?: number; keepMs?: number } = {}) {
   const max = opts.max ?? 200; // about 0.7 MB each; the free host has 512 MB
   const idleMs = opts.idleMs ?? IDLE_MS;
+  const keepMs = opts.keepMs ?? KEEP_MS;
   const worlds = new Map<string, GuestWorld>(); // by token hash
   let nextId = FIRST_GUEST_ID;
 
@@ -59,23 +54,26 @@ export function guestRegistry(buildApi: (db: DB) => GuestWorld['api'], opts: { m
     for (const [hash, w] of worlds) if (now - w.lastUsed > idleMs) drop(hash);
   }
 
-  /** Room for one more. Worlds nobody ever used go first (scripted sign-ups), then the longest idle. */
-  function makeRoom(now: number) {
-    if (worlds.size < max) return;
-    const neverUsed = (w: GuestWorld) => (w.uses === 0 && now - w.createdAt > 60_000 ? 0 : 1);
-    const order = [...worlds].sort(([, a], [, b]) => neverUsed(a) - neverUsed(b) || a.lastUsed - b.lastUsed);
-    for (const [hash] of order.slice(0, worlds.size - max + 1)) drop(hash);
+  /** Room for one more: closes the longest idle worlds, or ones opened and never used. False if all are in use. */
+  function makeRoom(now: number): boolean {
+    if (worlds.size < max) return true;
+    const idleSince = (w: GuestWorld) => (w.uses === 0 ? now - w.createdAt > 60_000 : now - w.lastUsed > keepMs);
+    const idle = [...worlds].filter(([, w]) => idleSince(w)).sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
+    for (const [hash] of idle.slice(0, worlds.size - max + 1)) drop(hash);
+    return worlds.size < max;
   }
 
   return {
-    create(limitBucket: string): { account: Account; token: string } {
+    /** null when every place is taken by someone who is using it. */
+    create(limitBucket: string): { account: Account; token: string } | null {
       const now = Date.now();
       sweep(now);
-      makeRoom(now);
+      if (!makeRoom(now)) return null;
       const id = nextId++;
       const db = openDb(':memory:');
       db.exec(GUEST_LIMITS);
-      seedDemoWorld(db, { userId: id });
+      // Trip ids start somewhere different in every world, so one guest's id means nothing in another's.
+      seedDemoWorld(db, { userId: id, tripIdOffset: randomInt(1_000_000, 2 ** 40) });
       const { name } = db.prepare('SELECT name FROM users WHERE id = ?').get(id) as { name: string };
       const account: Account = { kind: 'guest', id, name, email: null };
       const token = newToken('g');

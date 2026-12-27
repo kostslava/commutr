@@ -3,13 +3,14 @@
 import type { Content, FunctionDeclaration } from '@google/genai';
 import { Type } from '@google/genai';
 import type { DB } from '../db.js';
-import { ai, take, withTimeout, SYSTEM_PROMPT } from './gemini.js';
+import { ai, GeminiUnavailable, take, withTimeout, SYSTEM_PROMPT } from './gemini.js';
 import * as C from './config.js';
 import { runTool, TOOL_DECLARATIONS } from './tools.js';
 import {MUTA_STYLE} from './muta.js';
 import {DISCOVER_TOOL,discoverPlaces} from './discover.js';
 import { answerText } from './chat.js';
-
+import { MUTA_FALLBACK_REPLY, requestFor } from './fallback.js';
+import { log } from './redact.js';
 const string=(description:string)=>({type:Type.STRING,description});
 const actions:FunctionDeclaration[]=[
  {name:'navigate',description:'Open a Commutr screen when requested. Wallet shows points, eco benefits and past trips; Rewards shows actual redeemable demo offers; Community shows clubs; Explore is the map.',parameters:{type:Type.OBJECT,properties:{page:{type:Type.STRING,enum:['Home','Explore','Wallet','Rewards','Community']}},required:['page']}},
@@ -56,8 +57,12 @@ export async function companionReply(db:DB,userId:number,message:string,history:
    throw new Error('No reply');
   });
   return {reply,source:'gemini',actions:requested};
- }catch{
-  // A partial tool round never executes actions after failure.
-  const fallback=await answerText(db,userId,message);return {...fallback,actions:[]};
+ }catch(err){
+  // A partial tool round never executes Gemini's actions after a failure: only what the
+  // user's own words clearly ask for (fallback.ts), through the same validation.
+  if(!(err instanceof GeminiUnavailable&&err.reason==='no_key'))log.warn('Muta: Gemini failed, using the fallback',err);
+  const asked=requestFor(message,typeof context.activeTrip==='string'?context.activeTrip:null);
+  if(asked){const action=asked.action&&actionFor(asked.action.name,asked.action.args);if(!asked.action||action)return {reply:asked.reply,source:'fallback',suggestions:[],actions:action?[action]:[]}}
+  return {...await answerText(db,userId,message,{gemini:false,lastResort:MUTA_FALLBACK_REPLY}),actions:[]};
  }
 }

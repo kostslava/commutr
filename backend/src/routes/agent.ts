@@ -119,10 +119,9 @@ export function agentRoutes(db: DB) {
     if (active) return refuse(c, 'trip_already_active', `You already have a ${active.mode} trip going. Finish it first.`, { active_trip_id: active.id });
     const startedAt = new Date().toISOString();
     const { lastInsertRowid } = db.prepare("INSERT INTO trips (user_id, mode, status, started_at) VALUES (?, ?, 'active', ?)").run(userId, mode, startedAt);
-    const tip = mode === 'transit' ? ' Start it at the stop, and keep' : ' Keep';
     return c.json({
       ok: true,
-      summary: `Your ${mode} trip has started.${tip} the Commutr app open so it can record your route.`,
+      summary: `Your ${mode} trip has started. Keep the Commutr app open so it can record your route.`,
       trip: { id: Number(lastInsertRowid), mode, status: 'active', started_at: startedAt },
     });
   });

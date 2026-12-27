@@ -106,9 +106,9 @@ function pointsToday(h: Harness, userId: number): number {
 }
 
 /** Expected estimate straight from the scoring rules: km x rate x 1.0 x trust, rounded, then today's cap. */
-function expectedPoints(h: Harness, userId: number, mode: keyof typeof MODE_RATES, km: number) {
+function expectedPoints(h: Harness, userId: number, mode: keyof typeof MODE_RATES, km: number, walkKm = 0) {
   const { trust_multiplier } = h.db.prepare('SELECT trust_multiplier FROM users WHERE id = ?').get(userId) as { trust_multiplier: number };
-  const raw = Math.round(km * MODE_RATES[mode] * 1.0 * trust_multiplier);
+  const raw = Math.round(((km - walkKm) * MODE_RATES[mode] + walkKm * MODE_RATES.walk) * 1.0 * trust_multiplier);
   return Math.min(raw, Math.max(0, DAILY_POINTS_CAP - pointsToday(h, userId)));
 }
 
@@ -182,10 +182,10 @@ async function mocked() {
     // --- Points estimates match the scoring formula -------------------------------------
     c = 'points estimates';
     for (const o of happy?.options ?? []) {
-      const exp = expectedPoints(main, 1, o.mode, o.points_km);
+      const exp = expectedPoints(main, 1, o.mode, o.points_km, o.walk_km);
       check(c, `user 1 ${o.mode}: km x rate x trust, capped`, o.points_estimate === exp, `${o.points_km} km -> ${o.points_estimate}, expected ${exp}`);
     }
-    check(c, 'transit points are for the ride only (track from the stop)', tr && tr.points_km < tr.km, `${tr?.points_km} of ${tr?.km} km`);
+    check(c, 'transit points cover the whole trip, walks to and from the bus at the walking rate', tr && tr.points_km === tr.km && tr.walk_km > 0 && tr.walk_km < tr.km, `${tr?.walk_km} of ${tr?.km} km walked`);
     // Low trust and near the daily cap.
     userWithHome(main, 7501, 'Low trust', { trust_multiplier: 0.7 });
     userWithHome(main, 7502, 'Near cap');
@@ -197,7 +197,7 @@ async function mocked() {
     for (const uid of [7501, 7502]) {
       const p = await planCall(main, uid, given);
       for (const o of p.json?.options ?? []) {
-        const exp = expectedPoints(main, uid, o.mode, o.points_km);
+        const exp = expectedPoints(main, uid, o.mode, o.points_km, o.walk_km);
         check(c, `user ${uid === 7501 ? 'trust 0.7' : 'with 190 today'} ${o.mode}`, o.points_estimate === exp, `${o.points_estimate} vs ${exp}`);
       }
       if (uid === 7502) check(c, 'daily cap flagged', (p.json?.options ?? []).every((o: any) => o.points_estimate <= 10) && p.json?.options?.some((o: any) => o.points_capped));
@@ -588,7 +588,7 @@ async function mocked() {
     cacheSrv.db.prepare('UPDATE users SET trust_multiplier = 0.5 WHERE id = 7730').run();
     const fresh = await planCall(cacheSrv, 7730, { destination: 'Test Library' });
     const t1 = optionOf(first1.json, 'transit'), t2 = optionOf(fresh.json, 'transit');
-    check(c, 'cached: points recomputed for the current trust', fresh.json?.cached === true && t2.points_estimate === expectedPoints(cacheSrv, 7730, 'transit', t2.points_km) && t2.points_estimate < t1.points_estimate, `${t1.points_estimate} -> ${t2.points_estimate}`);
+    check(c, 'cached: points recomputed for the current trust', fresh.json?.cached === true && t2.points_estimate === expectedPoints(cacheSrv, 7730, 'transit', t2.points_km, t2.walk_km) && t2.points_estimate < t1.points_estimate, `${t1.points_estimate} -> ${t2.points_estimate}`);
     check(c, 'cached: summary with now-stale numbers is replaced', fresh.json?.summary !== first1.json?.summary && /^From your saved home, taking the bus/.test(fresh.json?.summary ?? ''), fresh.json?.summary);
     k0 = planRequests(mock).length;
     const other = await planCall(cacheSrv, 7731, { destination: 'Test Library' });

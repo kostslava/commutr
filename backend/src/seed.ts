@@ -18,7 +18,8 @@
 
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { openAccountsDb, type DB } from './db.js';
+import { isMainThread } from 'node:worker_threads';
+import { openDb, tursoConfigured, type DB } from './db.js';
 import { BUILDERS_CLUB } from './demoPlaces.js';
 import { addDays, torontoDate, torontoWeekStart } from './time.js';
 
@@ -306,10 +307,13 @@ export function resetDemoWorld(db: DB, userId: number) {
 }
 
 // `npm run seed` / `node dist/seed.js` (the host's start command may still call it): catalogue only.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainThread && process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await import('./env.js');
-  const db = openAccountsDb();
-  const written = seedCatalogue(db);
-  db.close();
-  console.log(written ? `Catalogue updated: ${written} row(s). Accounts and trips untouched.` : 'Catalogue already up to date. Accounts and trips untouched.');
+  // The server updates a hosted database itself when it connects. Waiting for it here would
+  // stop the demo from starting whenever Turso is down.
+  const db = tursoConfigured() ? null : openDb();
+  const written = db ? seedCatalogue(db) : 0;
+  db?.close();
+  if (!db) console.log('Hosted accounts database: the server updates the catalogue when it connects.');
+  else console.log(written ? `Catalogue updated: ${written} row(s). Accounts and trips untouched.` : 'Catalogue already up to date. Accounts and trips untouched.');
 }

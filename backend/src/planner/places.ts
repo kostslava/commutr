@@ -13,6 +13,7 @@ import { haversineKm, type LatLng } from '../geo.js';
 import { SUGGESTED_PLACES } from '../demoPlaces.js';
 import * as P from './config.js';
 import { geocode } from './geocode.js';
+import { shownPlace } from './shown.js';
 
 export type PlaceKind = 'saved' | 'merchant' | 'search' | 'given';
 
@@ -120,10 +121,15 @@ function savedMatch(db: DB, userId: number, q: string): SavedRow | undefined {
   });
 }
 
-/** Where a saved place named `input` is right now, or null (for the plan cache key). */
-export function savedPlaceAt(db: DB, userId: number, input: DestinationInput): LatLng | null {
+/**
+ * Where a name that means something personal leads right now, or null: a saved place, or one
+ * a search just showed this user. (For the plan cache key: both can change.)
+ */
+export function personalPlaceAt(db: DB, userId: number, input: DestinationInput): LatLng | null {
   const s = typeof input === 'string' ? savedMatch(db, userId, norm(input)) : undefined;
-  return s ? [s.lat, s.lng] : null;
+  if (s) return [s.lat, s.lng];
+  const shown = typeof input === 'string' ? shownPlace(userId, input) : null;
+  return shown ? [shown.lat, shown.lng] : null;
 }
 
 /** The suggested places by name: exact, checked points that need no search. */
@@ -134,6 +140,9 @@ function localMatches(db: DB, userId: number, text: string, book: PlaceBook): Pl
   if (!q) return [];
   const s = savedMatch(db, userId, q);
   if (s) return [book.add({ safe_name: s.kind === 'home' ? 'your home' : 'your saved place', display_name: s.label, kind: 'saved', at: [s.lat, s.lng] })];
+  // The place a search just named to this user, before anything that only sounds like it.
+  const shown = shownPlace(userId, text);
+  if (shown) return [book.add({ safe_name: shown.name, display_name: shown.name, kind: 'search', at: [shown.lat, shown.lng] })];
   const merchants = db.prepare('SELECT name, lat, lng FROM merchants WHERE lat IS NOT NULL AND lng IS NOT NULL ORDER BY id').all() as { name: string; lat: number; lng: number }[];
   const hits = merchants.filter((m) => {
     const n = norm(m.name);
@@ -183,7 +192,7 @@ export async function resolveDestination(db: DB, userId: number, input: Destinat
     return { ok: true, candidates: [book.add({ safe_name: input.name, display_name: input.name, kind: 'given', at: [input.lat, input.lng] })], usedSearch: false };
   }
   const local = localMatches(db, userId, input, book);
-  if (local.length) return { ok: true, candidates: local, usedSearch: false };
+  if (local.length) return { ok: true, candidates: local, usedSearch: local[0]!.kind === 'search' };
 
   const known = SUGGESTED.get(norm(input));
   if (known) return { ok: true, candidates: [book.add({ safe_name: known.name, display_name: known.name, kind: 'search', at: [known.lat, known.lng] })], usedSearch: true };

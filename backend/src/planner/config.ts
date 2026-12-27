@@ -118,6 +118,11 @@ export const BACKGROUND_QUIET_MS = Number(env.GEOCODE_BACKGROUND_QUIET_MS || 3_0
 export const BACKGROUND_POLL_MS = 200;
 export const BACKGROUND_MAX_WAIT_MS = 60_000;
 export const GEOCODE_CACHE_MS = 24 * 60 * 60_000;
+/** Places a search showed one person (shown.ts): how long each name leads back to that exact place. */
+export const SHOWN_SHORT_NAME_MS = 30 * 60_000;
+export const SHOWN_FULL_NAME_MS = 24 * 60 * 60_000;
+export const SHOWN_MAX_NAMES = 60;
+export const SHOWN_MAX_USERS = 1_000;
 /** Places pre-loaded by npm run geocode:warm (src/planner/places-warm.ts) stay this long. */
 export const GEOCODE_WARM_MS = 30 * 24 * 60 * 60_000;
 /**

@@ -3,7 +3,7 @@
 // points), and AFFORDABLE when points >= points_cost.
 
 import { randomInt } from 'node:crypto';
-import type { DB } from '../db.js';
+import { isUniqueClash, type DB } from '../db.js';
 import * as R from '../rules.js';
 import { torontoDate, torontoDayRangeUtc } from '../time.js';
 
@@ -139,7 +139,7 @@ export function redeemReward(db: DB, userId: number, rewardId: number): RedeemOk
       })();
     } catch (err) {
       // A clash on the unique code: the transaction rolled back, so just try a new code.
-      if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE' && String(err).includes('redemptions.code')) continue;
+      if (isUniqueClash(err, 'redemptions.code')) continue;
       throw err;
     }
   }

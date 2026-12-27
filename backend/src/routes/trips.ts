@@ -1,6 +1,7 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { CurrentUserEnv } from '../currentUser.js';
 import type { DB } from '../db.js';
+import { rateWindow } from '../auth/limits.js';
 import { haversineM } from '../geo.js';
 import { inKwArea } from '../planner/config.js';
 import { destinationOf, finishTrip, type Destination, type DestinationColumns } from '../scoring/apply.js';
@@ -44,6 +45,16 @@ function parseDestination(v: unknown): Destination | null | string {
   return { name: name.trim(), lat, lng };
 }
 
+// Trip starts per hour: far above real use. Guests replay simulated walks, so they get more.
+const HOUR_MS = 3_600_000;
+const userStarts = rateWindow(30, HOUR_MS);
+const guestStarts = rateWindow(60, HOUR_MS);
+
+/** Guest worlds live in the server's memory, so each has room for so many trips and GPS points. */
+const GUEST_MAX_TRIPS = 100;
+const GUEST_MAX_POINTS = 12_000;
+const demoFull = (c: Context) => c.json({ error: { code: 'demo_full', message: 'This demo is full. Reset it from your wallet to keep going.' } }, 409);
+
 export function tripRoutes(db: DB) {
   const r = new Hono<CurrentUserEnv>();
   r.route('/',evidenceRoutes(db));
@@ -56,7 +67,7 @@ export function tripRoutes(db: DB) {
     }
     const userId = c.get('userId');
     const demo=body.demo===true;
-    const distance=typeof body.demo_destination==='string'?demoDistances[body.demo_destination]:undefined;
+    const distance=typeof body.demo_destination==='string'&&Object.hasOwn(demoDistances,body.demo_destination)?demoDistances[body.demo_destination]:undefined;
     if(demo){
       // Photo trips pay without GPS, so only throwaway guest accounts get them.
       if(!c.get('isGuest'))return c.json({error:{code:'demo_only',message:'Photo trips are only available in the demo.'}},403);
@@ -88,6 +99,14 @@ export function tripRoutes(db: DB) {
       startedAt = new Date(t).toISOString();
     }
 
+    const starts = c.get('isGuest') ? guestStarts : userStarts;
+    const wait = body.started_at === undefined ? starts.check(String(userId)) : 0; // backdated trips are tests
+    if (wait) {
+      c.header('Retry-After', String(wait));
+      return c.json({ error: { code: 'rate_limited', message: 'Too many trips started. Take a break and try again later.' }, retry_after_sec: wait }, 429);
+    }
+    if (c.get('isGuest') && (db.prepare('SELECT COUNT(*) AS n FROM trips WHERE user_id = ?').get(userId) as { n: number }).n >= GUEST_MAX_TRIPS) return demoFull(c);
+
     // Check and insert in one statement, so two quick taps can't start two trips.
     const { changes, lastInsertRowid } = db
       .prepare(
@@ -102,7 +121,8 @@ export function tripRoutes(db: DB) {
       const active = db.prepare("SELECT id FROM trips WHERE user_id = ? AND status = 'active'").get(userId) as { id: number } | undefined;
       return c.json({ error: { code: 'trip_already_active', message: 'Finish the active trip first' }, active_trip_id: active?.id ?? null }, 409);
     }
-    return c.json({ id: Number(lastInsertRowid), mode: body.mode, status: 'active', started_at: startedAt, destination, simulated, demo, demo_destination: demo ? body.demo_destination : null }, 201);
+    starts.take(String(userId));
+    return c.json({ id: Number(lastInsertRowid), mode: body.mode, status: 'active', started_at: startedAt, server_now: new Date().toISOString(), destination, simulated, demo, demo_destination: demo ? body.demo_destination : null }, 201);
   });
 
   // Add a batch of GPS points. Malformed points fail the request (400); points
@@ -161,6 +181,8 @@ export function tripRoutes(db: DB) {
       }
       const fresh = inWindow.filter((p) => !seen.has(key(p)) && seen.add(key(p)));
 
+      if (c.get('isGuest') && (db.prepare('SELECT COUNT(*) AS n FROM trip_points').get() as { n: number }).n + fresh.length > GUEST_MAX_POINTS) return 'full' as const;
+
       const { n: stored } = db.prepare('SELECT COUNT(*) AS n FROM trip_points WHERE trip_id = ?').get(tripId) as { n: number };
       const toStore = fresh.slice(0, Math.max(0, C.MAX_POINTS_PER_TRIP - stored));
       // One statement for the whole batch: each write is a network round trip on the hosted database.
@@ -186,6 +208,7 @@ export function tripRoutes(db: DB) {
       return { accepted: inWindow.length - (fresh.length - toStore.length), total: stored + toStore.length, arrived, remainingM };
     })();
     if (!saved) return notActive();
+    if (saved === 'full') return demoFull(c);
 
     return c.json({
       trip_id: tripId,
@@ -194,6 +217,7 @@ export function tripRoutes(db: DB) {
       total_points: saved.total,
       arrived: saved.arrived,
       remaining_m: saved.remainingM,
+      server_now: new Date().toISOString(), // lets the app correct a phone clock that is off
     });
   });
 

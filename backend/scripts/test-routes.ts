@@ -24,8 +24,12 @@ const { seedDemoWorld } = await import('../src/seed.js');
 const { SUGGESTED_PLACES } = await import('../src/demoPlaces.js');
 const { planCacheKey } = await import('../src/planner/cache.js');
 const { plan } = await import('../src/planner/plan.js');
-const { PlaceBook, rankResults, resolveDestination, savedPlaceAt } = await import('../src/planner/places.js');
-const { rememberPlaces, geocode } = await import('../src/planner/geocode.js');
+const { PlaceBook, rankResults, resolveDestination, personalPlaceAt } = await import('../src/planner/places.js');
+const { rememberShown } = await import('../src/planner/shown.js');
+const { discoverPlaces } = await import('../src/chat/discover.js');
+const { scoreTrip } = await import('../src/scoring/score.js');
+const { tripPoints } = await import('../src/scoring/apply.js');
+const { nearestStopMeters } = await import('../src/transit/staticGtfs.js');
 const { inKwArea } = await import('../src/planner/config.js');
 const { estimateRoute, pathKm, streetRoute } = await import('../src/planner/street.js');
 const { planRoutes } = await import('../src/routes/plan.js');
@@ -193,18 +197,63 @@ try {
   check('unless the stop is asked for', rankResults('Victoria Park station', parks, near)[0] === parks[0]);
   const branch = [{ name: 'City Library, Far Road, Kitchener', lat: 43.458, lng: -80.4367 }, { name: 'City Library - Main, Queen Street, Kitchener', lat: 43.4527, lng: -80.4861 }];
   check('a nearer "- Main" branch counts as the same name', rankResults('City Library', branch, near)[0] === branch[1]);
-  rememberPlaces([{ name: 'Mock Donuts, King Street, Kitchener', lat: 43.44, lng: -80.48 }]);
-  rememberPlaces([{ name: 'Mock Donuts, Weber Street, Waterloo', lat: 43.5, lng: -80.53 }]);
-  const branches = await geocode('Mock Donuts', 1000);
-  const mine = await resolveDestination(db, 1, 'Mock Donuts', new PlaceBook(), 1000, [43.499, -80.53]);
-  check("another person's search doesn't fix which branch I get", branches.ok && branches.results.length === 2 && mine.ok && /Weber/.test(mine.candidates[0]!.display_name));
+  // One person's search must never decide where another person goes.
+  const goes = async (user: number, said: string, at: LatLng) => {
+    const f = await resolveDestination(db, user, said, new PlaceBook(), 3000, at);
+    return f.ok ? f.candidates[0]! : null;
+  };
+  const southEast: LatLng = [43.4, -80.4], northWest: LatLng = [43.499, -80.53];
+  const cafes = await discoverPlaces('cafes within 2 km', { db, userId: 900, origin: { at: southEast, kind: 'given' } });
+  const named = cafes.places![0] as { name: string; lat: number; lng: number };
+  const short = named.name.split(', ')[0]!;
+  const same = (p: { at: LatLng } | null, q: { lat: number; lng: number }) => !!p && haversineM(p.at, [q.lat, q.lng]) < 2;
+  check('Muta: "take me to that one" goes to the branch it just named', same(await goes(900, short, southEast), named) && same(await goes(900, named.name, southEast), named), named.name);
+  const theirs = await goes(901, short, northWest);
+  check("another user's same words go to the branch near them", !!theirs && !same(theirs, named) && haversineM(theirs.at, northWest) < 2000, theirs?.display_name);
+  check('both people keep their own', same(await goes(900, short, southEast), named));
+  const cafes2 = await discoverPlaces('cafes within 2 km', { db, userId: 900, origin: { at: northWest, kind: 'given' } });
+  check('a newer search replaces the older name', same(await goes(900, short, northWest), cafes2.places![0] as { lat: number; lng: number }) && !same(await goes(900, short, northWest), named));
+  rememberShown(902, [{ name: 'Mock Donuts, King Street, Kitchener', lat: 43.44, lng: -80.48 }, { name: 'Mock Donuts, Weber Street, Waterloo', lat: 43.5, lng: -80.53 }]);
+  check('two branches in one answer: the one named first', /King/.test((await goes(902, 'mock donuts', northWest))?.display_name ?? ''));
+  const { readFileSync } = await import('node:fs');
+  check('nothing about people or their results in the shared cache file', !/Donuts/.test(readFileSync(process.env.GEOCODE_CACHE_FILE!, 'utf8')));
+
+  // --- The transit estimate is what following the plan pays
+  r = await post('/plan', { destination: library }, 1);
+  const bus = option(r.json, 'transit');
+  const line = bus.path as LatLng[], boardAt = line.findIndex((p) => haversineM(p, [TEST_GRT.stopA.lat, TEST_GRT.stopA.lng]) < 100);
+  let alightAt = line.length - 1;
+  while (haversineM(line[alightAt]!, [TEST_GRT.stopB.lat, TEST_GRT.stopB.lng]) >= 100) alightAt--;
+  const fixes: { lat: number; lng: number; accuracy: number; timestamp: string }[] = [];
+  let clock = Date.now() - 3 * 3600_000;
+  const fix = (p: LatLng) => fixes.push({ lat: p[0], lng: p[1], accuracy: 5, timestamp: new Date(clock).toISOString() });
+  fix(line[0]!);
+  for (let i = 1; i < line.length; i++) {
+    const p = line[i - 1]!, q = line[i]!, m = haversineM(p, q), riding = i > boardAt && i <= alightAt;
+    if (i === boardAt + 1) for (let w = 0; w < 30; w++) (clock += 10_000), fix(p); // waiting for the bus
+    const steps = Math.max(1, Math.round(m / (riding ? 60 : 13)));
+    for (let k = 1; k <= steps; k++) {
+      clock += ((m / steps) / (riding ? 7 : 1.35)) * 1000 * (1 + 0.2 * Math.sin(i * 3 + k));
+      fix([p[0] + ((q[0] - p[0]) * k) / steps, p[1] + ((q[1] - p[1]) * k) / steps]);
+    }
+  }
+  const scored = scoreTrip({ mode: 'transit', points: fixes, previousTrip: null, nearestStopMeters });
+  const paid = tripPoints(scored.verified_km, 'transit', scored.confidence!, 1, scored.walk_link_km);
+  const promised = tripPoints(bus.points_km, 'transit', 1, 1, bus.walk_km);
+  check('riding the planned trip pays the estimate, within 2 points', Math.abs(paid - promised) <= 2 && scored.confidence === 1, `${promised} promised, ${paid} paid; ${JSON.stringify(scored)}`);
+  check('transit steps give no advice about when to start tracking', !/in the app|start your/i.test(bus.steps.join(' ')), bus.steps.join(' '));
 
   // --- Cached plans never mix places or people
   const from = { at: HOME, kind: 'home' as const, name: 'your saved home' };
-  const key = () => planCacheKey(1, 'home', from, savedPlaceAt(db, 1, 'home'));
+  const key = () => planCacheKey(1, 'home', from, personalPlaceAt(db, 1, 'home'));
   const before = key();
   db.prepare("UPDATE saved_locations SET lat = 43.46 WHERE user_id = 1 AND kind = 'home'").run();
   check('moving home: the old plan is not reused', key() !== before);
+  rememberShown(1, [{ name: 'Shown Place, A Street', lat: 43.45, lng: -80.5 }]);
+  const shownKey = () => planCacheKey(1, 'shown place', from, personalPlaceAt(db, 1, 'shown place'));
+  const k1 = shownKey();
+  rememberShown(1, [{ name: 'Shown Place, B Street', lat: 43.47, lng: -80.52 }]);
+  check('a newly named place: the plan to the older one is not reused', shownKey() !== k1);
   check('other user, other start or other name of the start: other key', new Set([planCacheKey(1, 'x', from), planCacheKey(2, 'x', from), planCacheKey(1, 'x', { ...from, at: [43.47, -80.53] }), planCacheKey(1, 'x', { ...from, name: 'Elsewhere' })]).size === 4);
 
   // --- The whole-server ceiling

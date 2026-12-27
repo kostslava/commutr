@@ -5,6 +5,7 @@
 //   that picks the right buildApi() for each request.
 
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { getCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
@@ -14,6 +15,7 @@ import { isProduction } from './auth/config.js';
 import { guestRegistry } from './auth/guests.js';
 import { currentUser, type AccountBindings, type CurrentUserEnv } from './currentUser.js';
 import { openDb, type DB } from './db.js';
+import { AccountsUnavailable } from './hostedDb.js';
 import { agentRoutes } from './routes/agent.js';
 import { authRoutes, clearSessionCookie, SESSION_COOKIE, type AuthOptions } from './routes/auth.js';
 import { chatAudioRoutes, chatRoutes } from './routes/chat.js';
@@ -33,6 +35,12 @@ type Env = CurrentUserEnv & { Bindings: AccountBindings };
 
 function onError(err: Error, c: Context) {
   if (err instanceof HTTPException) return err.getResponse();
+  if (err instanceof AccountsUnavailable) {
+    c.header('Retry-After', '5');
+    return c.json({ error: { code: 'accounts_unavailable', message: "Accounts can't be reached right now. Try again in a moment." }, retry_after_sec: 5 }, 503);
+  }
+  // Only guest worlds have a size limit.
+  if ((err as { code?: string }).code === 'SQLITE_FULL') return c.json({ error: { code: 'demo_full', message: 'This demo is full. Reset it from your wallet to keep going.' } }, 409);
   console.error(err);
   return c.json({ error: { code: 'server_error', message: 'Something went wrong. Please try again.' } }, 500);
 }
@@ -73,12 +81,13 @@ function agentApp() {
   return agent;
 }
 
+const UPLOADS = /^\/api\/(chat\/voice|trips\/[^/]+\/evidence)$/;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-export type AppOptions = Omit<AuthOptions, 'guests'> & { frontendOrigins?: string[]; maxGuests?: number; guestIdleMs?: number };
+export type AppOptions = Omit<AuthOptions, 'guests'> & { frontendOrigins?: string[]; maxGuests?: number; guestIdleMs?: number; guestKeepMs?: number };
 
 export function buildApp(opts: AppOptions) {
-  const guests = guestRegistry(buildApi, { max: opts.maxGuests, idleMs: opts.guestIdleMs });
+  const guests = guestRegistry(buildApi, { max: opts.maxGuests, idleMs: opts.guestIdleMs, keepMs: opts.guestKeepMs });
   setInterval(() => guests.sweep(), 10 * 60_000).unref();
 
   const app = new Hono();
@@ -91,6 +100,10 @@ export function buildApp(opts: AppOptions) {
   else if (opts.frontendOrigins?.length) app.use('*', cors({ origin: opts.frontendOrigins }));
 
   app.get('/health', (c) => c.json({ ok: true }));
+
+  // Requests are small JSON. Photo and voice uploads set their own, larger limits.
+  const jsonLimit = bodyLimit({ maxSize: 256 * 1024, onError: (c) => c.json({ error: { code: 'too_large', message: 'Request is too large' } }, 413) });
+  app.use('/api/*', (c, next) => (UPLOADS.test(c.req.path) ? next() : jsonLimit(c, next)));
 
   // Public transit data and chat audio (an <audio src>; file names are unguessable hashes).
   app.route('/api', transitRoutes);
@@ -112,13 +125,19 @@ export function buildApp(opts: AppOptions) {
 
   const accountsApi = buildApi(opts.accountsDb);
   app.all('/api/*', async (c) => {
+    // A tab left open on another account must not act on this one: ids can look the same in both.
+    const shown = c.req.header('X-Commutr-Account');
+    const otherAccount = (account: Account) => shown !== undefined && shown !== String(account.id);
+    const changed = () => c.json({ error: { code: 'account_changed', message: 'You switched accounts in another tab.' } }, 409);
     const env = (account: Account) => ({ ...(c.env as object | undefined), account });
     const token = getCookie(c, SESSION_COOKIE);
     if (token?.startsWith('g_')) {
       const world = guests.find(token);
+      if (world && otherAccount(world.account)) return changed();
       if (world) return guests.use(world, () => world.api.fetch(c.req.raw, env(world.account)));
     } else if (token) {
       const account = accountForToken(opts.accountsDb, token);
+      if (account && otherAccount(account)) return changed();
       if (account) return accountsApi.fetch(c.req.raw, env(account));
     }
     if (token) clearSessionCookie(c); // expired, signed out, or a guest from before a restart

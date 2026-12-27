@@ -38,8 +38,10 @@ export type PlanOption = {
   mode: PlanMode;
   minutes: number;
   km: number;
-  /** The km the points estimate is based on (transit: the ride only; track it from the stop). */
+  /** The km that earn the points: the whole trip. */
   points_km: number;
+  /** Transit only: the part of points_km walked to and from the bus, paid at the walking rate. */
+  walk_km?: number;
   points_estimate: number;
   /** True when today's daily cap cuts the estimate. */
   points_capped: boolean;
@@ -61,8 +63,8 @@ const compass = (a: LatLng, b: LatLng) => COMPASS[Math.round(bearingDeg(a, b) / 
 const towardName = (route: string, headsign: string | null) => (headsign?.startsWith(`${route} `) ? headsign.slice(route.length + 1) : headsign);
 const distText = (km: number) => (km < 1 ? `${Math.max(50, Math.round((km * 1000) / 50) * 50)} m` : `${round1(km)} km`);
 
-export function pointsEstimate(mode: Mode, km: number, status: UserStatus) {
-  const raw = tripPoints(km, mode, 1.0, status.trust_multiplier);
+export function pointsEstimate(mode: Mode, km: number, status: UserStatus, walkKm = 0) {
+  const raw = tripPoints(km, mode, 1.0, status.trust_multiplier, walkKm);
   const points = capToDaily(raw, status.points_today);
   return { points_estimate: points, points_capped: points < raw };
 }
@@ -274,7 +276,7 @@ function transitOption(c: TransitCandidate, links: Links, origin: Origin, place:
   if (!bus && live.arrivals.ok) return null;
   const startRideMin = bus ? Math.max(walkToMin, bus.minutes) : walkToMin + P.DEFAULT_WAIT_MIN;
   const minutes = Math.max(1, Math.round(startRideMin + minutesAt(c.rideKm, P.SPEED_KMH.bus) + minutesAt(links.from.km, P.SPEED_KMH.walk)));
-  const rideKm = round1(c.rideKm);
+  const totalKm = round1(links.to.km + c.rideKm + links.from.km), walkKm = round1(links.to.km + links.from.km);
   const stop = (s: Stop) => `${s.name}${s.code ? ` (stop ${s.code})` : ''}`;
   const headsign = towardName(c.shape.route_name, c.shape.headsign);
   const toward = headsign ? ` toward ${headsign}` : '';
@@ -283,13 +285,14 @@ function transitOption(c: TransitCandidate, links: Links, origin: Origin, place:
   return {
     mode: 'transit',
     minutes,
-    km: round1(links.to.km + c.rideKm + links.from.km),
-    points_km: rideKm,
-    ...pointsEstimate('transit', rideKm, status),
+    km: totalKm,
+    points_km: totalKm,
+    walk_km: walkKm,
+    ...pointsEstimate('transit', totalKm, status, walkKm),
     eco_note: ecoNote('transit', c.rideKm),
     steps: [
       `Walk about ${distText(links.to.km)} to ${stop(c.board)}.`,
-      `Take route ${c.shape.route_name}${toward}${bus ? ` (next one in about ${bus.minutes} min)` : ''}. Start your transit trip in the app once you are at the stop.`,
+      `Take route ${c.shape.route_name}${toward}${bus ? ` (next one in about ${bus.minutes} min)` : ''}.`,
       `Ride about ${distText(c.rideKm)} and get off at ${stop(c.alight)}.`,
       `Walk about ${distText(links.from.km)} to ${place.safe_name}.`,
     ],

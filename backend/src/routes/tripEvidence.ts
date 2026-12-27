@@ -33,7 +33,7 @@ export function evidenceRoutes(db:DB){
   const saved=db.transaction(()=>{
    const current=db.prepare('SELECT status FROM trips WHERE id=? AND user_id=?').get(id,c.get('userId')) as {status:string}|undefined;
    if(current?.status!=='active')return false;
-   db.prepare(`INSERT INTO trip_evidence(trip_id,mime_type,photo) VALUES(?,?,?) ON CONFLICT(trip_id) DO UPDATE SET mime_type=excluded.mime_type,photo=excluded.photo,submitted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run(id,mime,bytes);
+   db.prepare(`INSERT INTO trip_evidence(trip_id,mime_type,photo) VALUES(?,?,?) ON CONFLICT(trip_id) DO UPDATE SET mime_type=excluded.mime_type,photo=excluded.photo,submitted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run(id,mime,Buffer.alloc(0)); // checked, then dropped: nothing reads photos back, so only "a photo was added" is kept
    return true;
   })();
   if(!saved)return c.json({error:{code:'trip_not_active',message:'This trip is already finished.'}},409);

@@ -22,7 +22,7 @@ import { userStatus } from '../status.js';
 import { ATTRIBUTION as GRT_ATTRIBUTION } from '../transit/config.js';
 import * as P from './config.js';
 import { getCachedPlan, planCacheKey, putCachedPlan } from './cache.js';
-import { parseDestination, PlaceBook, resolveDestination, resolveOrigin, savedPlaceAt, type DestinationInput, type Origin, type Place, type PlaceKind } from './places.js';
+import { parseDestination, PlaceBook, resolveDestination, resolveOrigin, personalPlaceAt, type DestinationInput, type Origin, type Place, type PlaceKind } from './places.js';
 import { computedRecommendation, liveData, PLAN_MODES, type PlanMode, type PlanOption } from './routes.js';
 import { optionJson, optionsFor, PLANNER_TOOLS, runPlannerTool, type ToolCtx } from './tools.js';
 
@@ -256,7 +256,7 @@ async function makePlan(db: DB, userId: number, body: Record<string, unknown>, b
   });
 
   // Cache hit: Gemini's earlier decision, today's numbers. No geocoding, no Gemini call.
-  const cacheKey = planCacheKey(userId, dest, origin, savedPlaceAt(db, userId, dest));
+  const cacheKey = planCacheKey(userId, dest, origin, personalPlaceAt(db, userId, dest));
   const hit = getCachedPlan(cacheKey);
   if (hit) {
     const place = book.add(hit.place);

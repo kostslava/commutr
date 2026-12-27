@@ -1,7 +1,8 @@
 // Real (Google) accounts and their sessions, in the accounts database.
 // The cookie holds a random token; the database only holds its SHA-256.
 import { createHash, randomBytes } from 'node:crypto';
-import type { DB } from '../db.js';
+import { isUniqueClash, type DB } from '../db.js';
+import { AccountsUnavailable } from '../hostedDb.js';
 import type { GoogleProfile } from './google.js';
 
 export type Account = { kind: 'user' | 'guest'; id: number; name: string; email: string | null };
@@ -20,7 +21,6 @@ export const shownEmail = (email: string) => (email.endsWith(PLACEHOLDER_DOMAIN)
 
 type UserRow = { id: number; name: string; email: string };
 const toAccount = (u: UserRow): Account => ({ kind: 'user', id: u.id, name: u.name, email: shownEmail(u.email) });
-const isUniqueClash = (err: unknown) => /UNIQUE constraint failed/i.test(String(err));
 
 /** The account for this Google id, created on first sign-in, plus a new session. Drops the session it replaces. */
 export function signIn(db: DB, profile: GoogleProfile, replacedToken?: string): { account: Account; token: string } {
@@ -62,13 +62,27 @@ export function signIn(db: DB, profile: GoogleProfile, replacedToken?: string): 
 
 /** The signed-in account for a token, or null. Reads only. */
 export function accountForToken(db: DB, token: string): Account | null {
+  if (unfinishedSignOuts.has(hashToken(token))) {
+    endSession(db, token);
+    return null;
+  }
   const row = db
     .prepare('SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?')
     .get(hashToken(token), new Date().toISOString()) as UserRow | undefined;
   return row ? toAccount(row) : null;
 }
 
+/** Sign-outs made while the database was unreachable. Refused here at once, deleted when the token is next seen. */
+const unfinishedSignOuts = new Set<string>();
+
+/** End a session. Never fails because the accounts database is away. */
 export function endSession(db: DB, token: string) {
   const hash = hashToken(token);
-  if (db.prepare('SELECT 1 FROM sessions WHERE token_hash = ?').get(hash)) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+  try {
+    if (db.prepare('SELECT 1 FROM sessions WHERE token_hash = ?').get(hash)) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    unfinishedSignOuts.delete(hash);
+  } catch (err) {
+    if (!(err instanceof AccountsUnavailable)) throw err;
+    if (unfinishedSignOuts.size < 10_000) unfinishedSignOuts.add(hash);
+  }
 }

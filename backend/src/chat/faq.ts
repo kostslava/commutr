@@ -220,7 +220,7 @@ export const FAQ: FaqEntry[] = [
   {
     id: 'trip-gaps',
     questions: ['do gps gaps hurt my score', 'what if gps drops out', 'missing gps points'],
-    answer: `Gaps in GPS points don't reduce confidence by themselves. They only count if your position jumps impossibly far during the gap.`,
+    answer: `A gap doesn't lower your confidence by itself. It earns points if its average speed fits your mode, up to ${C.SPEED_LIMITS.walk.gapMaxKmh} km/h for walking. If it's faster than that, that stretch earns nothing.`,
   },
   {
     id: 'trip-forgot',
@@ -230,7 +230,7 @@ export const FAQ: FaqEntry[] = [
   {
     id: 'trip-transit',
     questions: ['how do transit trips work', 'how to log a bus trip', 'why did my bus trip get flagged', 'transit trip low points'],
-    answer: `Transit trips need to start and end within ${C.STOP_RADIUS_M} metres of a GRT stop. Start tracking at the stop and finish when you get off.`,
+    answer: `Pick transit and start when you set off. The ride earns ${r.transit} points per km, and walking to and from the bus earns the walking rate. The ride itself has to begin and end near a GRT stop.`,
   },
   {
     id: 'trip-scooter',
@@ -240,7 +240,7 @@ export const FAQ: FaqEntry[] = [
   {
     id: 'trip-mixed',
     questions: ['what if i walk then take the bus', 'mixed mode trip', 'bike and bus in one trip', 'multiple modes one trip'],
-    answer: `Log each part as its own trip: finish the walk, then start a transit trip at the stop. Each part gets the right rate.`,
+    answer: `Walking to the bus and riding it can be one transit trip: each part gets its own rate. For a bike ride plus a bus, log each part as its own trip.`,
   },
   {
     id: 'trip-history',
@@ -328,8 +328,8 @@ export const FAQ: FaqEntry[] = [
   },
   {
     id: 'grt-affiliation',
-    questions: ['is commutr part of grt', 'is this a government app', 'are you official', 'is this run by the region'],
-    answer: `No. Commutr is an independent hackathon project. It uses GRT's public open data, but isn't affiliated with GRT or any government.`,
+    questions: ['is commutr part of grt', 'is this a government app', 'are you official', 'is this run by the region', 'is this a real partnership with grt', 'are these real partnerships', 'is grt a partner', 'are the merchants real partners', 'do you have any partnerships'],
+    answer: `No. Commutr is an independent hackathon project with no partnerships and isn't affiliated with GRT. The shops and rewards are demo data. The bus positions and stops are real, from GRT's public open data.`,
   },
   {
     id: 'bus-direction',

@@ -14,8 +14,11 @@ export type GeoResult = { name: string; lat: number; lng: number; town?: string 
 const CACHE_FILE = process.env.GEOCODE_CACHE_FILE || fileURLToPath(new URL('../../data/geocode-cache.json', import.meta.url));
 
 /** `expires` (ms): 24 h for normal searches, 30 days for warmed places. Older entries without it count as 24 h. */
-/** `remembered`: collected from place searches (rememberPlaces), so it may gain more places. */
-type CacheEntry = { at: number; expires?: number; remembered?: boolean; results: GeoResult[] };
+/**
+ * Shared by everyone, so an entry must only depend on its key: the text searched for (and
+ * the box, when there is one), never on who asked or where they were. See shown.ts.
+ */
+type CacheEntry = { at: number; expires?: number; results: GeoResult[] };
 const expiresAt = (e: CacheEntry) => e.expires ?? e.at + P.GEOCODE_CACHE_MS;
 let cache: Record<string, CacheEntry> = load();
 
@@ -160,30 +163,6 @@ function searchKey(query: string, opts: SearchOptions): string {
   if (opts.limit === undefined && !opts.box) return key;
   const b = opts.box;
   return `${key}|limit=${opts.limit ?? DEFAULT_LIMIT}` + (b ? `|box=${b.west},${b.north},${b.east},${b.south}` : '');
-}
-
-/**
- * Remember places a search showed the user under their own names (24 h, the normal
- * expiry), so a later plan for the same name resolves to the same place with no new
- * request. Never replaces a fresh search (a warmed place keeps its checked result).
- */
-export function rememberPlaces(places: GeoResult[]) {
-  let changed = false;
-  for (const p of places) {
-    const keys = new Set([normalise(p.name)]);
-    const first = p.name.split(', ')[0]!.trim();
-    // The short name too ("Victoria Park"), when it is specific enough (two words or more).
-    if (first.split(/\s+/).length >= 2) keys.add(normalise(first));
-    for (const k of keys) {
-      const known = hasFreshCache(k) ? cache[k]! : null;
-      // The same short name can be several branches of one shop: keep them all, and the
-      // planner picks the one nearest to whoever asks.
-      if (known && (!known.remembered || known.results.length >= DEFAULT_LIMIT || known.results.some((r) => r.lat === p.lat && r.lng === p.lng))) continue;
-      cache[k] = { at: known?.at ?? Date.now(), remembered: true, results: [...(known?.results ?? []), p] };
-      changed = true;
-    }
-  }
-  if (changed) save();
 }
 
 /** Fresh search for npm run geocode:warm (no cache read). Same slot and User-Agent rules. */

@@ -29,12 +29,12 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 const r3 = (n: number) => n.toFixed(3);
 
 /**
- * `savedAt`: where the user's own saved place of that name is now, so moving "home"
- * never brings back a plan to the old address. The start's name is part of the key
+ * `personalAt`: where the user's own place of that name is now (saved, or just shown by a
+ * search), so moving "home" never brings back a plan to the old address. The start's name is part of the key
  * because the cached summary says it out loud.
  */
-export function planCacheKey(userId: number, dest: string | { name: string; lat: number; lng: number }, origin: Origin, savedAt: LatLng | null = null): string {
-  const d = savedAt ? `s:${savedAt[0].toFixed(5)},${savedAt[1].toFixed(5)}` : typeof dest === 'string' ? `t:${norm(dest)}` : `p:${norm(dest.name)}@${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
+export function planCacheKey(userId: number, dest: string | { name: string; lat: number; lng: number }, origin: Origin, personalAt: LatLng | null = null): string {
+  const d = personalAt ? `s:${personalAt[0].toFixed(5)},${personalAt[1].toFixed(5)}` : typeof dest === 'string' ? `t:${norm(dest)}` : `p:${norm(dest.name)}@${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
   return `${userId}|${d}|${origin.kind}:${norm(origin.name)}|${r3(origin.at[0])},${r3(origin.at[1])}`;
 }
 

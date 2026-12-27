@@ -340,6 +340,11 @@ export async function startMockProviders(port: number): Promise<Mock> {
       if (/^waterloo mock library$/i.test(q)) {
         return send(200, [hit('Kitchener Mock Library', 43.47, -80.53, 'Queen Street North', 'Kitchener'), hit('Waterloo Mock Library', 43.456, -80.5, 'Albert Street', 'Waterloo')]);
       }
+      // A chain with a branch at each end of town; honours the search box, like Nominatim.
+      if (/^(cafes?|mock beans)$/i.test(q)) {
+        const [w, n, e, s] = (u.searchParams.get('viewbox') ?? '-180,90,180,-90').split(',').map(Number);
+        return send(200, [hit('Mock Beans', 43.402, -80.402, 'South Street', 'Kitchener'), hit('Mock Beans', 43.497, -80.528, 'North Street', 'Waterloo')].filter((h) => Number(h.lon) >= w! && Number(h.lon) <= e! && Number(h.lat) <= n! && Number(h.lat) >= s!));
+      }
       // A starting point near user 1's home (for origin_name).
       if (/^test campus$/i.test(q)) return send(200, [hit('Test Campus', 43.4745, -80.54, 'Campus Road', 'Waterloo')]);
       // Outside the KW area (Guelph): must never be used or cached.

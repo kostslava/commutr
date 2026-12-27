@@ -13,7 +13,9 @@ if (ALLOW_BACKDATED) console.warn('[trips] TEST MODE: backdated trips allowed (S
 if (fakeGoogle()) console.warn('[auth] TEST MODE: made-up Google accounts allowed (AUTH_FAKE_GOOGLE=1)');
 
 const accountsDb = openAccountsDb(); // creates the schema on startup if missing
-seedCatalogue(accountsDb); // merchants, rewards, clubs; never touches people or trips
+// Merchants, rewards, clubs; never touches people or trips. A hosted database is still
+// connecting at this point and does the same once it is up (hostedDbWorker.ts).
+if (accountsDb.ready()) seedCatalogue(accountsDb);
 const port = Number(process.env.PORT ?? 8787);
 // Render and similar hosts need 0.0.0.0; HOST overrides it.
 const hostname = process.env.HOST || '0.0.0.0';

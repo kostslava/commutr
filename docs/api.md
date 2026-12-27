@@ -24,23 +24,26 @@ Owned by the backend (Shahmeer). The frontend agent must not edit this file. If 
 - **Distances** are in km.
 - **CORS:** any origin is allowed in development (`NODE_ENV` not `production`).
 
+- **One backend instance only.** Each server keeps guests, rate limits and a synced copy of the accounts database in memory or on its own disk, and that copy only syncs on its own writes. A second instance would show old points and lose guests.
+
 ### Sign-in and sessions
 
 A session is the HttpOnly cookie `commutr_session`. Browsers send it on their own because the app and `/api` share an origin (Vite proxy locally, Vercel rewrite in production).
 
 - Every request that isn't GET or HEAD needs the header `X-Commutr: 1` (stops other sites from acting as the user). Not needed on `/api/agent/*`.
 - **Users** sign in with Google and live in the accounts database: Turso when `TURSO_DATABASE_URL` is set, else a local file. They are identified by Google's account id, never by email. Sessions last 30 days.
-- **Guests** each get a private in-memory copy of the demo data (Alex Demo, 3,200 points). Nothing is shared between guests or with users. A guest ends after 24 idle hours or when the server restarts.
+- **Guests** each get a private in-memory copy of the demo data (Alex Demo, 3,200 points). Nothing is shared between guests or with users. A guest ends after 24 idle hours or when the server restarts. Each guest's demo holds at most 2 MB, 100 trips and 12,000 GPS points; past that, saving returns 409 `demo_full` until `POST /api/me/reset`.
+- `X-Commutr-Account: <account id>` is optional: the account the page is showing. If the session now belongs to another account (signed in again in another tab), the request returns 409 `account_changed` and does nothing.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/auth/config` | `{ google_client_id, fake_google, nonce }`. Also sets the nonce cookie, so call it once per sign-in screen. |
+| `GET /api/auth/config` | `{ google_client_id, fake_google, accounts_ready, nonce }`. `accounts_ready` is false while the accounts database can't be reached. Also sets the nonce cookie, so call it once per sign-in screen. |
 | `GET /api/auth/session` | `{ account: null }` or `{ account: { kind: "user" or "guest", id, name, email } }`. Never 401. |
 | `POST /api/auth/google` `{ credential }` | `{ account }`. With `AUTH_FAKE_GOOGLE=1` (development only) `credential` is `fake:<id>:<Name>`. |
 | `POST /api/auth/guest` `{}` | `201 { account }`, or 429 `rate_limited` with `retry_after_sec` (20 per address per 10 minutes, 60 a minute overall). |
 | `POST /api/auth/logout` `{}` | `{ ok: true }` |
 
-In production without Turso, Google sign-in is off (503 `accounts_unavailable`), because the host's disk is wiped on restart. Guests still work.
+In production without Turso, Google sign-in is off (503 `accounts_unavailable`), because the host's disk is wiped on restart. If Turso can't be reached, everything that needs a user's account (including `GET /api/auth/session` with a user cookie) returns 503 `accounts_unavailable` with `retry_after_sec`; the user is not signed out. A write that timed out may still have been saved, so check before repeating it. Guests still work in both cases.
 
 ### Errors
 
@@ -54,6 +57,10 @@ Errors always use this shape, with a matching HTTP status:
 |---|---|---|
 | 401 | `not_signed_in` | No session, or it expired |
 | 403 | `bad_request_origin` | A write without `X-Commutr: 1` |
+| 409 | `account_changed` | `X-Commutr-Account` doesn't match the session |
+| 409 | `demo_full` | A guest's demo reached its size limit |
+| 413 | `too_large` | Body over 256 KB (photo and voice uploads have their own limits) |
+| 503 | `accounts_unavailable` | The accounts database can't be reached: try again after `retry_after_sec` |
 | 400 | `validation_error` | Bad request body or params *(built)* |
 | 404 | `not_found` | Trip, reward, club or location doesn't exist, or isn't yours *(built)* |
 
@@ -77,7 +84,7 @@ The user picks the mode **before** the trip. While the app is open in the foregr
 
 `mode` is one of `"walk" | "bike" | "scooter" | "transit" | "car"`.
 
-**Sparse points are fine.** Browsers pause GPS in the background, so gaps are expected. A gap alone never lowers confidence. It only counts when the position jumps impossibly far for the time that passed.
+**Sparse points are fine.** Browsers pause GPS in the background, so gaps are expected. A gap alone never lowers confidence.
 
 **What a gap earns.** A gap is more than 30 s between usable points. It earns points only if its average speed (straight line over time) is plausible for the mode: walk 7, bike 25, scooter 25, transit 70 km/h. Otherwise that stretch earns nothing (`gap_not_counted`) and the rest of the trip still counts. Stretches recorded at vehicle speed earn nothing either (`fast_part_not_counted`). Neither flag lowers confidence, and speed penalties judge only what is left, unless almost nothing is left. No more time is scored than really passed between start and finish. Movement smaller than the reported GPS error doesn't count, and lone out-and-back GPS spikes are dropped. On transit trips the 200 m stop check applies where the ride starts and ends (800 m if that part fell in a gap), and distance outside the ride is paid at the walking rate. Numbers: `backend/src/scoring/config.ts`.
 
@@ -95,9 +102,10 @@ Request:
 
 Response `201`:
 ```json
-{ "id": 11, "mode": "walk", "status": "active", "started_at": "2026-11-07T14:05:00.000Z" }
+{ "id": 11, "mode": "walk", "status": "active", "started_at": "2026-11-07T14:05:00.000Z", "server_now": "2026-11-07T14:05:00.000Z" }
 ```
 
+- `server_now` is the server's clock, so the app can correct a phone clock that is off before it sends points.
 - The server sets `started_at`. Sending `started_at` returns `400`; it's only accepted in a test-only server mode.
 - Errors: `400 validation_error` for an unknown mode.
 - Errors: `409 trip_already_active` if the user already has an active trip. The response includes `"active_trip_id"`, so the frontend can resume or finish it.
@@ -122,7 +130,7 @@ Request:
 
 Response `200`:
 ```json
-{ "trip_id": 11, "accepted": 2, "rejected": 0, "total_points": 14 }
+{ "trip_id": 11, "accepted": 2, "rejected": 0, "total_points": 14, "server_now": "2026-11-07T14:05:41.000Z" }
 ```
 
 `rejected` counts points that were well-formed but not stored, either because they're timestamped outside the trip or because the trip is full. A point is outside the trip if its time is before the trip start or after the current time, allowing 60 s for clock drift.
@@ -408,12 +416,12 @@ Response `200`:
 
 ### `GET /api/clubs/:id` — **built**
 
-Response `200`: the same fields as a list item, plus the members, sorted by steps:
+Response `200`: the same fields as a list item, plus the members, sorted by steps. Only members see them: for everyone else `members` is empty. Other people appear by first name only, with no ids:
 ```json
 {
   "members": [
-    { "user_id": 1, "name": "Alex Demo", "steps_this_week": 42300, "joined_at": "2026-10-16T14:00:00.000Z" },
-    { "user_id": 2, "name": "Sam Rivera", "steps_this_week": 31850, "joined_at": "2026-10-17T15:30:00.000Z" }
+    { "name": "Alex Demo", "steps_this_week": 42300, "is_me": true },
+    { "name": "Sam", "steps_this_week": 31850, "is_me": false }
   ]
 }
 ```
@@ -671,17 +679,17 @@ Plans a green trip to a destination: walk, bike and direct GRT transit options, 
 
 **How it works:**
 - **The server computes every number:** minutes, km, points estimates and the next bus. Gemini (function calling, then a structured-output answer) only **chooses, orders and explains** the options. The server checks Gemini's answer. A summary that contains a number not in the computed data is replaced by a computed summary.
-- **Distances** are the straight line times a detour factor (walk ×1.3 at 5 km/h, bike ×1.25 at 15 km/h). There's no street routing, so the `steps` are general directions.
+- **Distances** are measured along the street route that is also drawn (`path`), at 5 km/h on foot and 15 km/h by bike. When no street route is available, they are the straight line times a detour factor (walk ×1.3, bike ×1.25) and `source` is `"estimate"`. The `steps` are general directions, not turn by turn.
 - **Transit** covers direct routes only (no transfers): a stop within 800 m of each end, on the same route, in the right direction.
   - The ride length is measured along the route, at about 20 km/h.
   - `next_bus` is a live GRT prediction (`source: "live"`), else an estimate from live bus positions (`"estimate"`), else `null` (then a 10-minute wait is assumed).
   - When live predictions work, routes with no bus in the next hour are left out.
 - **Points estimates** use the real scoring formula: `points_km × mode rate × 1.0 confidence × your trust`, rounded, then limited by what's left of today's 200 cap (`points_capped: true`).
-  - For transit, `points_km` is the ride only, because a transit trip must start and end near a stop. **Tell the user to start the transit trip at the stop.**
+  - `points_km` is always the whole trip. For transit, `walk_km` is the part of it walked to and from the bus: that part earns the walking rate and the rest the transit rate, `(points_km − walk_km) × 12 + walk_km × 10`. The user can start the transit trip when they set off.
 - **If Gemini fails, is slow or is over its limits,** the answer is computed entirely on the server (`source: "computed"`). It has the same options, a rule-based recommendation and a template summary. The whole request takes at most about 8 s (`POST /api/companion/plan`: about 6 s, see below).
 - **Privacy:** the origin stays on the server. Gemini sees only place ids, public place names, GRT stop names and the computed numbers. A saved location is described as "your home", "your saved home" or "your saved place", never by its label. The starting point reaches Gemini only as a name (`origin_name`), never as coordinates. Only the destination and `origin_name` texts are sent to Nominatim (the OpenStreetMap search).
 
-- **Destination choice:** place-search results are ranked by how many of the requested words their name contains, ties broken by distance. So "Waterloo Public Library" picks Waterloo's library even when the search lists Kitchener's first. The computed answer uses the top result; Gemini sees them in that order.
+- **Destination choice:** place-search results are ranked by how many of the requested words their name contains, then exact names, then real places before stops of the same name, then distance. So "Waterloo Public Library" picks Waterloo's library even when the search lists Kitchener's first. The computed answer uses the top result; Gemini sees them in that order.
 - **Cache:** for 5 minutes, the same user asking for the same destination from about the same place (within about 100 m) reuses Gemini's earlier choice and summary, with no Gemini call (`cached: true`). **The numbers are always recomputed** (next bus, minutes, points). A summary whose numbers no longer match is replaced by the computed one. Computed answers aren't cached. The cache is in memory only.
 
 **Limit per user:** 10 plans a minute and 300 a day, shared with `POST /api/agent/plan` and `POST /api/companion/plan` (not with `POST /api/companion/discover`, which has its own limit). Cache hits count too. Over the limit returns `429 rate_limited` with `retry_after_sec` and a `Retry-After` header.
@@ -734,13 +742,14 @@ Response `200`:
       "mode": "transit",
       "minutes": 18,
       "km": 3.1,
-      "points_km": 2.2,
-      "points_estimate": 7,
+      "points_km": 3.1,
+      "walk_km": 0.9,
+      "points_estimate": 35,
       "points_capped": false,
       "eco_note": "Saves about 0.4 kg of CO2 compared with driving. A shared bus ride is far greener than driving alone.",
       "steps": [
         "Walk about 600 m to University Of Waterloo Station - Southbound.",
-        "Take route 301 toward Fairway (next one in about 8 min). Start your transit trip in the app once you are at the stop.",
+        "Take route 301 toward Fairway (next one in about 8 min).",
         "Ride about 2.2 km and get off at Willis Way Station - Southbound.",
         "Walk about 300 m to Waterloo Public Library, Albert Street, Waterloo."
       ],
@@ -758,10 +767,14 @@ Response `200`:
   ],
   "recommendation": "bike",
   "summary": "From your saved home, biking gets you there in about 11 minutes and earns about 17 points.",
+  "map_origin": { "name": "your saved home", "lat": 43.4507, "lng": -80.4923 },
+  "map_destination": { "name": "Waterloo Public Library, Albert Street, Waterloo", "lat": 43.4661, "lng": -80.5245 },
   "attribution": ["Transit data: Grand River Transit, Region of Waterloo Open Data", "Search: © OpenStreetMap contributors (Nominatim)"]
 }
 ```
 
+- `path` and `source` are left out of the example options. `path` is `[[lat, lng], ...]` from the exact start to the exact destination.
+- `POST /api/agent/plan` leaves out `path`, `map_origin` and `map_destination`: the voice agent never gets coordinates.
 - `options` come **recommended first**, then in the order Gemini chose (or fastest first, when computed). The response leaves out an option that doesn't apply:
   - walking over 6 km;
   - biking over 25 km;
@@ -782,7 +795,7 @@ Errors:
 | 400 | `validation_error` | Bad `destination` or `origin_name`; only one of `origin_lat` and `origin_lng`; or `origin_name` together with coordinates |
 | 400 | `no_origin` | No starting point given and no saved home |
 | 404 | `origin_not_found` | `origin_name` matches nothing in Kitchener-Waterloo |
-| 400 | `too_far` | Destination more than 40 km away |
+| 422 | `outside_area` | The start or the destination is outside Kitchener-Waterloo (also catches swapped latitude and longitude) |
 | 404 | `destination_not_found` | Nothing in Kitchener-Waterloo matches |
 | 503 | `search_unavailable` | The place search is down or too slow (saved places and merchants still work) |
 | 429 | `rate_limited` | Over the per-user plan limit |
@@ -842,7 +855,7 @@ Response `200`:
   - `{ "type": "start_trip", "mode": "walk" | "bike" | "scooter" | "transit" | "car" }`
   - `{ "type": "finish_trip" }`
   - `{ "type": "redeem_reward", "reward_id": 3 }`
-- **If Gemini fails** (no key, slow, over its limits, an error), the reply comes from the same logic as `POST /api/chat`: `{ "reply", "source": "faq" | "fallback" | "gemini", "suggestions": [...], "actions": [] }`. No actions are ever returned after a failure. Gemini problems never cause an error status.
+- **If Gemini fails** (no key, slow, over its limits, an error), a small rule table answers (`backend/src/chat/fallback.ts`): `{ "reply", "source": "faq" | "fallback", "suggestions": [...], "actions": [...] }`. It reads points, eco score, streak, rewards, clubs and trips from the account, answers from the FAQ, and turns clear requests ("take me to Victoria Park by bike", "start a walk", "finish my trip", "open the map") into the same validated actions. Actions Gemini asked for before it failed are dropped. Gemini problems never cause an error status.
 
 Errors: `400 validation_error` (missing or too long `message`) · `429 rate_limited`.
 
@@ -1088,7 +1101,7 @@ The original live voice agent design ran its tools on our server: ElevenLabs' se
 
 ### Trip photo evidence and rehearsals
 
-`POST /api/trips/:id/evidence` accepts multipart form field `photo` (JPG, PNG, WebP, up to 5 MB), while the trip is active. It replaces the trip's previous photo and returns `evidence_status: "submitted"`. Photos are checked and then dropped (guests) and are never sent to a third-party vision service. Submission is supporting evidence, not automatic proof of transport mode. Normal trips continue to use GPS scoring.
+`POST /api/trips/:id/evidence` accepts multipart form field `photo` (JPG, PNG, WebP, up to 5 MB), while the trip is active. Sending another replaces the first. It returns `evidence_status: "submitted"`. Photos are checked (type and size) and then dropped for everyone, never stored, and are never sent to a third-party vision service. Submission is supporting evidence, not automatic proof of transport mode. Normal trips continue to use GPS scoring.
 
 For a no-GPS rehearsal, `POST /api/trips` accepts `demo: true` and `demo_destination` equal to one of the six map suggestions. The server chooses the fixed illustrative distance; the client cannot supply it. Demo trips require a photo before `/finish`, reject GPS sample submissions, and return `trip.demo: true`. Demo points use the configured mode rate and daily cap, with no changes to eco score, trust, streaks, or club steps. Photo trips are guests only (403 `demo_only` for signed-in users). A hand-drawn ticket is suitable for this explicitly labelled demonstration; it is not validated as a real fare ticket.
 
