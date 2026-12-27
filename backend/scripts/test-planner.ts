@@ -189,7 +189,7 @@ async function mocked() {
     // Low trust and near the daily cap.
     userWithHome(main, 7501, 'Low trust', { trust_multiplier: 0.7 });
     userWithHome(main, 7502, 'Near cap');
-    const ended = new Date(Date.now() - 3600_000).toISOString();
+    const ended = new Date(Date.now() - 1000).toISOString(); // an hour ago is yesterday just after midnight
     main.db
       .prepare("INSERT INTO trips (user_id, mode, status, started_at, ended_at, distance_km, confidence, points_awarded, flags) VALUES (7502, 'walk', 'finished', ?, ?, 19, 1, 190, '[]')")
       .run(new Date(Date.now() - 7200_000).toISOString(), ended);
